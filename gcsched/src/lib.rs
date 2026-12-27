@@ -7,6 +7,8 @@
 
 pub mod ax;
 pub mod audio;
+pub mod canvas;
+pub mod present;
 pub mod gx;
 pub mod ui;
 
