@@ -1,0 +1,29 @@
+# Spieldaten (urheberrechtlich geschützt, nie einchecken)
+*.iso
+*.rvz
+*.gcm
+*.dol
+/dol/
+/memcard*.raw
+# Generiert aus der DOL
+/recompiled/
+/conform/out/
+/conform/harness
+/conform/extra.txt
+/conform/*.bin
+/conform/*.pkl
+# Builds und Umgebungen
+/launcher/build/
+/gcsched/target/
+/The Third Age.app/
+/venv/
+__pycache__/
+# Eigener Klon, Änderungen siehe patches/
+/tools/
+# Lokales
+/gc.log
+/pid
+/settings.ini
+/.remember/
+/.claude/
+.DS_Store

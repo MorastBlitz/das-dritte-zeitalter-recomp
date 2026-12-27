@@ -1,0 +1,19 @@
+# addr,name  (per Muster/Aufrufkontext identifiziert, siehe scripts/)
+801E5E64,OSDisableInterrupts
+801E5E78,OSEnableInterrupts
+801E5E8C,OSRestoreInterrupts
+801C2FBC,VIInit
+801C346C,VIWaitForRetrace
+801C3934,VIConfigure
+801C44F0,VIFlush
+801C4620,VISetNextFrameBuffer
+801C468C,VISetBlack
+801C4708,VIGetRetraceCount
+801E8BB4,__SelectThread
+801E3AF8,OSSaveContext
+801E3B78,OSLoadContext
+801C868C,ARInit
+801C859C,ARStartDMA
+801E40DC,OSReport
+80157A74,GameFatal
+801F42D0,vprintf

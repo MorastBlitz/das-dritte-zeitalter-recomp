@@ -1,0 +1,33 @@
+#!/bin/sh
+# Erzeugt "The Third Age.app" (Spielekategorie + Game-Mode-Flag, damit macOS den Spielmodus anbieten kann).
+# Der Spielmodus wird von macOS nur im Vollbild aktiv: grünen Fensterknopf drücken (oder Ctrl+Cmd+F).
+set -e
+cd "$(dirname "$0")/.."
+ROOT="$(pwd)"
+APP="$ROOT/The Third Age.app"
+ISO="${ISO:-$ROOT/Das dritte Zeitalter (Germany) (Disc 1).iso}"
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp launcher/build/third_age "$APP/Contents/MacOS/third_age"
+cat > "$APP/Contents/Info.plist" <<PL
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleName</key><string>The Third Age</string>
+  <key>CFBundleDisplayName</key><string>The Third Age</string>
+  <key>CFBundleIdentifier</key><string>local.thirdage.recomp</string>
+  <key>CFBundleExecutable</key><string>third_age</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleShortVersionString</key><string>0.1</string>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.games</string>
+  <key>LSSupportsGameMode</key><true/>
+  <key>GCSupportsGameMode</key><true/>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSPrincipalClass</key><string>NSApplication</string>
+</dict></plist>
+PL
+printf 'cwd=%s\ndol=%s\niso=%s\n' "$ROOT" "$ROOT/dol/main.dol" "$ISO" > "$APP/Contents/Resources/launch.cfg"
+codesign --force --sign - "$APP" >/dev/null 2>&1 || true
+echo "Fertig: $APP  (Start: open \"$APP\")"

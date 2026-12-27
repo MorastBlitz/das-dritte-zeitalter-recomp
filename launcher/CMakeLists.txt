@@ -1,0 +1,16 @@
+cmake_minimum_required(VERSION 3.20)
+project(third_age_recomp CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(GCRECOMP_BUILD_EXAMPLE OFF CACHE BOOL "" FORCE)
+add_subdirectory(../tools/gcrecomp gcrecomp EXCLUDE_FROM_ALL)
+file(GLOB RECOMP_SRC ${CMAKE_SOURCE_DIR}/../recompiled/*.cpp)
+set(GCSCHED_LIB ${CMAKE_SOURCE_DIR}/../gcsched/target/release/libgcsched.a)
+add_custom_command(OUTPUT ${GCSCHED_LIB}
+  COMMAND cargo build --release --manifest-path ${CMAKE_SOURCE_DIR}/../gcsched/Cargo.toml
+  DEPENDS ${CMAKE_SOURCE_DIR}/../gcsched/src/lib.rs ${CMAKE_SOURCE_DIR}/../gcsched/src/gx.rs ${CMAKE_SOURCE_DIR}/../gcsched/src/gx/raster.rs ${CMAKE_SOURCE_DIR}/../gcsched/src/ui.rs ${CMAKE_SOURCE_DIR}/../gcsched/src/gx/gpu.rs)
+add_custom_target(gcsched_build DEPENDS ${GCSCHED_LIB})
+add_executable(third_age main.cpp os_sched.cpp dsp_hle.cpp di_hle.cpp si_hle.cpp exi_hle.cpp ${RECOMP_SRC})
+add_dependencies(third_age gcsched_build)
+target_include_directories(third_age PRIVATE ../recompiled)
+target_compile_options(third_age PRIVATE -O1 -w -fwrapv)
+target_link_libraries(third_age PRIVATE gcrecomp_runtime gcrecomp_tools ${GCSCHED_LIB} "-framework Cocoa" "-framework CoreFoundation" "-framework CoreGraphics" "-framework AppKit" "-framework Foundation" "-framework Metal" "-framework QuartzCore" "-framework IOKit" "-framework CoreServices" "-framework Carbon" "-framework MetalKit")
