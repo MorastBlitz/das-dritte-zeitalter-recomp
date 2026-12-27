@@ -85,7 +85,7 @@ fn resample(pb: &mut [u16; PB_WORDS], aram: &[u8]) -> [i32; MS] {
         for _ in 0..(frac >> 16).min(64) { h = [h[1], h[2], h[3], next_sample(pb, aram)]; }
         frac &= 0xFFFF;
         let [a, b, c, d] = h.map(|x| x as i32);
-        *o = if pb[SRC] == 1 { a + (((b - a) as i64 * frac as i64) >> 16) as i32 } else {
+        *o = if pb[SRC] == 1 { c + (((d - c) as i64 * frac as i64) >> 16) as i32 } else {   // wie das Ucode (Dolphins HLE nimmt a, b)
             // Das Original nutzt eine 4-Punkt-Koeffiziententabelle im DSP-ROM; hier eine kubische Interpolation
             let t = frac as f32 / 65536.0; let (a, b, c, d) = (a as f32, b as f32, c as f32, d as f32);
             (b + 0.5 * t * (c - a + t * (2.0 * a - 5.0 * b + 4.0 * c - d + t * (3.0 * (b - c) + d - a)))).clamp(-32768.0, 32767.0) as i32
@@ -172,10 +172,7 @@ impl Ax {
                 0x04 | 0x05 => {
                     // Aux-Bus ans Spiel geben (dort läuft der Hall) und dessen Ergebnis des vorigen Blocks dazumischen
                     let (w, r) = (addr!(), addr!()); let first = if op == 4 { 3 } else { 6 };
-                    for ch in 0..3 { for i in 0..BLOCK {
-                        let o = 4 * (ch * BLOCK + i) as u32;
-                        m.w32(w + o, self.bus[first + ch][i] as u32);
-                    } }
+                    for ch in 0..3 { self.upload(first + ch, w + (4 * BLOCK * ch) as u32, m); }
                     self.add_aux(r, m);
                 }
                 0x07 | 0x11 => {
@@ -184,6 +181,22 @@ impl Ax {
                 }
                 0x09 => { let r = addr!(); self.add_aux(r, m); }
                 0x0D => p = addr!(),
+                0x10 => {
+                    // Pro Logic II: hintere Kanäle (Aux B L/R) ablegen und die des vorigen Blocks gegenphasig auf Main mischen
+                    let (w, r) = (addr!(), addr!());
+                    for ch in 0..2 { self.upload(6 + ch, w + (4 * BLOCK * ch) as u32, m); }
+                    for i in 0..BLOCK as u32 {
+                        let (l, rr) = (m.r32(r + 4 * i) as i32, m.r32(r + 4 * (BLOCK as u32 + i)) as i32); let i = i as usize;
+                        self.bus[0][i] = self.bus[0][i].wrapping_add(l); self.bus[1][i] = self.bus[1][i].wrapping_sub(rr);
+                    }
+                }
+                0x13 => {
+                    // Vierkanaliger Hall: Aux A L/R/S und Aux B S hoch; zurück auf Main L/R und hinten (Aux B) L/R
+                    let (wa, wb) = (addr!(), addr!());
+                    for ch in 0..3 { self.upload(3 + ch, wa + (4 * BLOCK * ch) as u32, m); }
+                    self.upload(8, wb, m);
+                    for bus in [0, 1, 6, 7] { let r = addr!(); self.mix_in(bus, r, m); }
+                }
                 0x12 => p += 8,   // Kompressor (Schwelle, Blockzahl, Tabelle); das Spiel schickt ihn nur in den ersten zwei Listen
                 0x0E => {
                     let (sur, lr) = (addr!(), addr!());
@@ -203,9 +216,9 @@ impl Ax {
         }
     }
 
-    fn add_aux(&mut self, r: u32, m: &Mem) {
-        for ch in 0..3 { for i in 0..BLOCK { self.bus[ch][i] = self.bus[ch][i].wrapping_add(m.r32(r + 4 * (ch * BLOCK + i) as u32) as i32); } }
-    }
+    fn upload(&self, bus: usize, w: u32, m: &mut Mem) { for i in 0..BLOCK { m.w32(w + 4 * i as u32, self.bus[bus][i] as u32); } }
+    fn mix_in(&mut self, bus: usize, r: u32, m: &Mem) { for i in 0..BLOCK { self.bus[bus][i] = self.bus[bus][i].wrapping_add(m.r32(r + 4 * i as u32) as i32); } }
+    fn add_aux(&mut self, r: u32, m: &Mem) { for ch in 0..3 { self.mix_in(ch, r + (4 * BLOCK * ch) as u32, m); } }
 }
 
 static AX: Mutex<Ax> = Mutex::new(Ax::new());

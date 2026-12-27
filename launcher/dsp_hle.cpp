@@ -1,5 +1,6 @@
 // DSP als Gerät: Mailboxen (0xCC005000..), DSP_CONTROL, Boot-ROM-Handshake, Interrupt 7.
 // Der DSP-Mikrocode selbst wird nicht ausgeführt; wir beantworten das Protokoll.
+#include <utility>
 #include "gcrecomp/runtime.h"
 #include <cstdio>
 #include <cstring>
@@ -69,6 +70,13 @@ void on_cpu_mail(uint32_t m) {
     static bool next_is_list = false;
     if (next_is_list) {
         next_is_list = false;
+        // GC_POKE="Adresse:Wert,..." (hex, 16 Bit): vor jeder Tonliste in den Speicher schreiben (Testhilfe, z. B. Tonmodus erzwingen)
+        static const std::vector<std::pair<uint32_t, uint16_t>> pokes = [] {
+            std::vector<std::pair<uint32_t, uint16_t>> v; const char* e = getenv("GC_POKE"); unsigned a, x; int n = 0;
+            while (e && sscanf(e, "%x:%x%n", &a, &x, &n) == 2) { v.push_back({a, (uint16_t)x}); e += n; if (*e == ',') e++; }
+            return v;
+        }();
+        for (auto& [a, x] : pokes) g_mem.write16(a, x);
         if (uint8_t* ram = g_mem.translate(0x80000000u)) gcax_run(m, ram, 24u << 20, g_aram_mem.data(), g_aram_mem.size());
         push_mail(0xDCD10002);          // DSP_YIELD
         return;
