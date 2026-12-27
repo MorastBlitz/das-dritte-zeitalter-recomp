@@ -8,6 +8,8 @@
 use std::sync::Mutex;
 
 mod raster;
+mod vertex;
+mod draw;
 pub mod capture;
 pub mod gpu;
 pub use raster::{Efb, EFB_H, EFB_W};
@@ -44,10 +46,12 @@ pub struct Gx {
     wring: std::collections::VecDeque<(u32, u64)>,
     pub efb: Efb,
     tex_cache: gpu::HashMap<(u32, u32, u32, u32, u64), std::sync::Arc<raster::Tex>>,
-    setup_cache: Option<(u64, Vec<(u32, usize, u64)>, std::sync::Arc<raster::TevSetup>)>,
-    bp_gen: u64,
-    h_cache: (u64, u64),
-    setup_map: gpu::HashMap<u64, Vec<(Vec<(u32, usize, u64)>, std::sync::Arc<raster::TevSetup>)>>,
+    setup_cache: Option<(u64, u64, std::sync::Arc<raster::TevSetup>)>,   // tev_h, tex_gen, Setup
+    setup_map: gpu::HashMap<u64, Vec<raster::SetupEntry>>,
+    tev_h: u64,      // Prüfsumme aller BP-Register, von denen ein TevSetup abhängt (inkrementell)
+    tex_gen: u64,    // zählt Invalidierungen des Textur-Caches
+    vtx_gen: u64,    // zählt Änderungen an Registern, von denen vertex::DrawCtx abhängt
+    ctx: [Option<Box<vertex::DrawCtx>>; 8],
     kreg: [[f32; 4]; 4],
     tluts: gpu::HashMap<u32, Vec<u8>>,
     tex_last: gpu::HashMap<u32, (u64, u64, u64)>,   // Hash, Frame der letzten Aenderung, Frame der vorletzten
@@ -81,8 +85,8 @@ impl Gx {
             tex_cache: gpu::HashMap::default(),
             setup_cache: None,
             setup_map: gpu::HashMap::default(),
-            bp_gen: 1,
-            h_cache: (0, 0),
+            tev_h: 0, tex_gen: 1, vtx_gen: 1,
+            ctx: Default::default(),
             kreg: [[0.0; 4]; 4],
             creg: [[0.0; 4]; 4],
             tluts: gpu::HashMap::default(),
@@ -101,7 +105,7 @@ impl Gx {
     }
 
     /// EFB -> Host-Fenster (stellvertretend für die Kopie ins XFB).
-    fn present_efb(&mut self) { let t0 = std::time::Instant::now(); self.present_efb_inner(); prof_add(6, t0); }
+    fn present_efb(&mut self) { let t0 = prof_start(); self.present_efb_inner(); prof_add(6, t0); }
     fn present_efb_inner(&mut self) {
         if crate::gx_flag("GC_FPS") {
             use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -134,7 +138,7 @@ impl Gx {
                 let every: u32 = ev.parse().unwrap_or(120);
                 let start: u32 = std::env::var("GC_SHOTSTART").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
                 let stop: u32 = std::env::var("GC_SHOTSTOP").ok().and_then(|v| v.parse().ok()).unwrap_or(u32::MAX);
-                if n >= start && n < stop && (n - start) % every.max(1) == 0 && (std::env::var("GC_STEPAUTO").is_err() || self::raster::STEP_ON.load(std::sync::atomic::Ordering::Relaxed)) {
+                if n >= start && n < stop && (n - start) % every.max(1) == 0 {
                     let dir = std::env::var("GC_SHOTDIR").unwrap_or_else(|_| "/tmp/gcshots".into());
                     let _ = std::fs::create_dir_all(&dir);
                     let mut o = b"P6\n640 480\n255\n".to_vec();
@@ -144,7 +148,7 @@ impl Gx {
             }
             crate::GAME_FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed); crate::pace_tick(0);
             *crate::FRAME.lock().unwrap() = Some(out);
-            { self.tex_cache.clear(); self.setup_cache = None; self.setup_map.clear(); for v in self.dyn_tex.values() { v.1.set(0); } raster::DYN_BYTES.store(0, std::sync::atomic::Ordering::Relaxed); }
+            { self.drop_setups(); for v in self.dyn_tex.values() { v.1.set(0); } raster::DYN_BYTES.store(0, std::sync::atomic::Ordering::Relaxed); }
             return;
         }
         let (sx, sy) = ((src & 0x3FF) as usize, ((src >> 10) & 0x3FF) as usize);
@@ -169,11 +173,11 @@ impl Gx {
             }
         }
         *crate::FRAME.lock().unwrap() = Some(out);
-        { self.tex_cache.clear(); self.setup_cache = None; self.setup_map.clear(); }
+        self.drop_setups();
     }
 
     /// EFB -> Textur im Hauptspeicher (GXCopyTex). Formate: I4,I8,IA4,IA8,RGB565,RGB5A3,RGBA8.
-    fn copy_to_texture(&mut self, cmd: u32) { let t0 = std::time::Instant::now(); self.copy_to_texture_inner(cmd); prof_add(5, t0); }
+    fn copy_to_texture(&mut self, cmd: u32) { let t0 = prof_start(); self.copy_to_texture_inner(cmd); prof_add(5, t0); }
     fn copy_to_texture_inner(&mut self, cmd: u32) {
         let fmt = ((cmd >> 4) & 7) | (((cmd >> 3) & 1) << 3);
         if self.ram.is_null() || fmt > 6 { return; }
@@ -186,7 +190,9 @@ impl Gx {
             if w == 0 || h == 0 { return; }
             let dst = (self.bp[0x4B] & 0xFF_FFFF) << 5;
             let sig = self.ram_sig(dst, (((w + 7) & !7) * ((h + 7) & !7) * 4) as usize);
-            self.gpu.as_mut().unwrap().copy_to_texture([sx, sy, sw, sh], (w, h), fmt, dst, sig);
+            // Neue GPU-Textur: gecachte Setups könnten noch auf den RAM-Inhalt zeigen
+            if self.gpu.as_mut().unwrap().copy_to_texture([sx, sy, sw, sh], (w, h), fmt, dst, sig) { self.drop_setups(); }
+            self.tex_gen += 1;
             return;
         }
         let src = self.bp[0x49]; let sz = self.bp[0x4A];
@@ -233,7 +239,39 @@ impl Gx {
                 } }
             }
         }
-        { self.tex_cache.clear(); self.setup_cache = None; self.setup_map.clear(); }
+        self.drop_setups();
+    }
+
+    fn drop_setups(&mut self) { self.tex_cache.clear(); self.setup_cache = None; self.setup_map.clear(); self.tex_gen += 1; }
+
+    /// BP-Register schreiben und die Setup-Prüfsumme nachführen.
+    #[inline]
+    fn set_bp(&mut self, reg: usize, v: u32) {
+        let old = std::mem::replace(&mut self.bp[reg], v);
+        match reg {
+            0x00 => self.tev_h ^= mix(0, old >> 10 & 15) ^ mix(0, v >> 10 & 15),
+            0x28..=0x3F | 0x80..=0xDF | 0xEE..=0xF3 | 0xF6..=0xFD if old != v => self.tev_h ^= mix(reg as u32, old) ^ mix(reg as u32, v),
+            0x66 => self.tex_gen += 1,
+            _ => {}
+        }
+    }
+
+    /// TEV-Farbregister (k = false) bzw. Konstante (k = true) setzen
+    fn set_tev_color(&mut self, k: bool, i: usize, c: [f32; 4]) {
+        let r = if k { &mut self.kreg[i] } else { &mut self.creg[i] };
+        let id = |n: usize| 0x100 + (k as u32) * 16 + (i * 4 + n) as u32;
+        for n in 0..4 { self.tev_h ^= mix(id(n), r[n].to_bits()) ^ mix(id(n), c[n].to_bits()); }
+        *r = c;
+    }
+
+    #[inline]
+    fn set_cp(&mut self, reg: usize, v: u32) {
+        if self.cp[reg] != v { self.cp[reg] = v; if reg >= 0x50 { self.vtx_gen += 1; } }   // 0x30/0x40 (Matrix-Indizes) liest jeder Draw direkt
+    }
+
+    #[inline]
+    fn set_xf(&mut self, addr: usize, v: u32) {
+        if let Some(r) = self.xf.get_mut(addr) { if *r != v { *r = v; if addr >= 0x600 { self.vtx_gen += 1; } } }   // darunter: Matrizen
     }
 
     fn ram_slice(&self, addr: u32, len: usize) -> Option<&[u8]> {
@@ -355,7 +393,7 @@ impl Gx {
                 0x00 | 0x48 => {}
                 0x08 => {
                     let v = u32::from_be_bytes([c[2], c[3], c[4], c[5]]);
-                    self.cp[c[1] as usize] = v;
+                    self.set_cp(c[1] as usize, v);
                     self.stats.cp_writes += 1;
                 }
                 0x10 => {
@@ -366,7 +404,7 @@ impl Gx {
                     for i in 0..len {
                         let o = 5 + 4 * i;
                         let v = u32::from_be_bytes([c[o], c[o + 1], c[o + 2], c[o + 3]]);
-                        if addr + i < self.xf.len() { self.xf[addr + i] = v; }
+                        self.set_xf(addr + i, v);
                     }
                     self.stats.xf_words += len as u64;
                 }
@@ -380,7 +418,7 @@ impl Gx {
                     for i in 0..len {
                         if let Some(b) = self.ram_slice(a.wrapping_add(4 * i as u32), 4) {
                             let w = u32::from_be_bytes([b[0], b[1], b[2], b[3]]);
-                            if addr + i < self.xf.len() { self.xf[addr + i] = w; }
+                            self.set_xf(addr + i, w);
                         }
                     }
                     self.stats.xf_words += len as u64;
@@ -403,20 +441,20 @@ impl Gx {
                 0x61 => {
                     let v = u32::from_be_bytes([c[1], c[2], c[3], c[4]]);
                     let reg = (v >> 24) as usize;
-                    self.bp[reg] = v & 0x00FF_FFFF; self.bp_gen += 1;
+                    self.set_bp(reg, v & 0x00FF_FFFF);
                     self.stats.bp_writes += 1;
                     if reg == 0x65 {   // LOADTLUT1: Palette aus dem RAM in den TMEM-Ersatz
                         let src = self.bp[0x64] << 5; let off = v & 0x3FF; let cnt = ((v >> 10) & 0x3FF) as usize * 16 * 2;
                         let data = self.ram_slice(src, cnt.max(32)).map(|s| s.to_vec());
                         if let Some(d) = data { self.tluts.insert(off, d); }
-                        { self.tex_cache.clear(); self.setup_cache = None; self.setup_map.clear(); }
+                        self.drop_setups();
                     }
                     if (0xE0..=0xE7).contains(&reg) && reg & 1 == 1 {
                         let i = (reg - 0xE0) / 2;
                         let (ra, bg) = (self.bp[reg - 1], self.bp[reg]);
                         let sx = |v: u32| { let x = (v & 0x7FF) as i32; (if x & 0x400 != 0 { x - 0x800 } else { x }) as f32 / 255.0 };
                         let c = [sx(ra), sx(bg >> 12), sx(bg), sx(ra >> 12)];
-                        if (bg >> 23) & 1 != 0 { self.kreg[i] = c; } else { self.creg[i] = c; }
+                        self.set_tev_color((bg >> 23) & 1 != 0, i, c);
                     }
                     match reg {
                         0x45 => { if v & 0xFF == 0x02 { self.irq_finish = true; } }
@@ -453,7 +491,16 @@ impl Gx {
 
 /// Profil-Zaehler (ns): 0 busy(parse) 1 idle 2 draw_prim 3 setup_cached 4 gpu_submit 5 copy_to_texture 6 present 7 tev_setup
 pub static PROF: [std::sync::atomic::AtomicU64; 8] = [const { std::sync::atomic::AtomicU64::new(0) }; 8];
-pub fn prof_add(i: usize, t: std::time::Instant) { PROF[i].fetch_add(t.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed); }
+pub static PROF_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Zeitnahme nur bei eingeschaltetem Profil (pro Draw wäre sie sonst selbst ein messbarer Posten)
+#[inline] pub fn prof_start() -> Option<std::time::Instant> { if PROF_ON.load(std::sync::atomic::Ordering::Relaxed) { Some(std::time::Instant::now()) } else { None } }
+#[inline] pub fn prof_add(i: usize, t: Option<std::time::Instant>) { if let Some(t) = t { PROF[i].fetch_add(t.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed); } }
+
+/// Beitrag eines Registers zur XOR-Prüfsumme
+#[inline] fn mix(id: u32, v: u32) -> u64 {
+    let x = ((id as u64 + 1) << 32 | v as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    (x ^ (x >> 29)).wrapping_mul(0xBF58_476D_1CE4_E5B9)
+}
 
 static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static GX: Mutex<Option<Gx>> = Mutex::new(None);
@@ -482,11 +529,12 @@ const QUEUE_MAX: usize = 1 << 20;
 fn threaded() -> bool { static T: OnceLock<bool> = OnceLock::new(); *T.get_or_init(|| std::env::var("GC_GXSYNC").is_err()) }
 
 fn worker() {
+    if crate::gx_flag("GC_GPUSTAT") { PROF_ON.store(true, Relaxed); }
     let mut local: Vec<u8> = Vec::with_capacity(1 << 16);
     loop {
         {
             let mut q = QUEUE.buf.lock().unwrap();
-            let tw = std::time::Instant::now();
+            let tw = prof_start();
             while q.is_empty() {
                 BUSY.store(false, SeqCst);
                 let (g, _) = QUEUE.cv_work.wait_timeout(q, std::time::Duration::from_millis(2)).unwrap();
@@ -497,7 +545,7 @@ fn worker() {
             std::mem::swap(&mut *q, &mut local);
             QUEUE.cv_space.notify_all();
         }
-        let tb = std::time::Instant::now();
+        let tb = prof_start();
         with(|g| {
             g.push(&local);
             if g.irq_finish { g.irq_finish = false; crate::gcs_post_event(4); }

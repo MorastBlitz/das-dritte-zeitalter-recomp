@@ -1,7 +1,7 @@
 //! GPU-Backend (wgpu/Metal): zeichnet die bereits transformierten Dreiecke in einen EFB (Rgba8 + Depth32F).
 //! TEV-Konfigurationen werden zu WGSL-Fragment-Shadern übersetzt und pro Konfiguration gecacht.
 
-use super::raster::Tex;
+use super::raster::{Tex, TevSetup};
 #[derive(Default, Clone, Copy)]
 pub struct FxHasher(u64);
 impl std::hash::Hasher for FxHasher {
@@ -20,17 +20,14 @@ pub const EFB_W: u32 = 640;
 pub const EFB_H: u32 = 528;
 pub const UNI_FLOATS: usize = 72;          // 288 Byte
 const UNI_STRIDE: u64 = 512;               // Vielfaches von 256
-const VBUF_VERTS: usize = 700_000;
+const VBUF_WORDS: usize = 12 << 20;        // 48 MB
+const IBUF_LEN: usize = 3 << 20;
 const UBUF_SLOTS: usize = 16_000;
 
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub struct GpuV { pub pos: [f32; 4], pub col: [f32; 4], pub tc: [[f32; 2]; 8] }
-
 #[derive(Clone, Hash, PartialEq, Eq)]
-struct PipeKey { tev: u64, blend: u32, zmode: u32 }
+struct PipeKey { tev: u64, blend: u32, zmode: u32, cull: u32, ntc: u32 }
 
-struct Cmd { key: PipeKey, tex: [u32; 8], samp: [u8; 8], uoff: u64, vstart: u32, vcount: u32, scissor: [u32; 4] }
+struct Cmd { key: PipeKey, tex: [u32; 8], samp: [u8; 8], uoff: u64, istart: u32, icount: u32, scissor: [u32; 4] }
 
 struct TexEntry { _tex: wgpu::Texture, view: wgpu::TextureView, w: u32, h: u32, last_use: u64 }
 
@@ -46,7 +43,11 @@ pub struct Gpu {
     pl: wgpu::PipelineLayout,
     vbuf: wgpu::Buffer,
     ubuf: wgpu::Buffer,
-    verts: Vec<GpuV>,
+    ibuf: wgpu::Buffer,
+    /// Vertices des laufenden Durchgangs: Position 4xf32, Farbe 4xu8, `ntc` Texturkoordinaten 2xf32
+    pub verts: Vec<u32>,
+    pub idx: Vec<u32>,
+    last: Option<(Arc<TevSetup>, [u32; 6])>,   // Zustand des letzten Befehls
     uni: Vec<u8>,
     cmds: Vec<Cmd>,
     shader_src: HashMap<u64, String>,
@@ -72,7 +73,7 @@ pub struct Gpu {
     out_view: wgpu::TextureView,
     readback: [wgpu::Buffer; 2],
     rb_cur: usize,
-    pub st_add: u64, pub st_cmds: u64, pub st_flush: u64, pub st_verts: u64, pub st_pipes: u64, pub st_binds: u64, pub t_add: f64, pub t_flush: f64, pub t_wbuf: f64, pub t_present: f64, pub t_copy: f64,
+    pub st_add: u64, pub st_cmds: u64, pub st_flush: u64, pub st_verts: u64, pub st_pipes: u64, pub st_binds: u64, pub t_flush: f64, pub t_wbuf: f64, pub t_present: f64, pub t_copy: f64,
     rb_pend: Option<(usize, wgpu::SubmissionIndex)>,
 }
 
@@ -135,7 +136,8 @@ impl Gpu {
         let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &ents });
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[&bgl], push_constant_ranges: &[] });
 
-        let vbuf = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (VBUF_VERTS * std::mem::size_of::<GpuV>()) as u64, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let vbuf = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (VBUF_WORDS * 4) as u64, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let ibuf = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (IBUF_LEN * 4) as u64, usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let ubuf = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: UNI_STRIDE * UBUF_SLOTS as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
 
         // Sampler: Index = wrap_s*6 + wrap_t*2 + linear
@@ -160,12 +162,12 @@ impl Gpu {
         let full_samp = device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
 
         let mut g = Gpu {
-            device, queue, efb_color, efb_color_view, depth_view, bgl, pl, vbuf, ubuf,
-            verts: Vec::with_capacity(1 << 16), uni: Vec::new(), cmds: Vec::new(),
+            device, queue, efb_color, efb_color_view, depth_view, bgl, pl, vbuf, ibuf, ubuf, last: None,
+            verts: Vec::with_capacity(1 << 20), idx: Vec::with_capacity(1 << 18), uni: Vec::new(), cmds: Vec::new(),
             shader_src: HashMap::default(), shaders: HashMap::default(), pipelines: HashMap::default(), samplers,
             textures: HashMap::default(), by_ptr: HashMap::default(), next_id: 1, binds: HashMap::default(), copies: Vec::new(),
             clear: Some(([0.0, 0.0, 0.0, 1.0], 1.0)), frame: 0,
-            full_pl, full_bgl, full_ubuf, copy_ub, copy_bg: None, full_samp, copy_pipes: HashMap::default(), out_tex, out_view, readback, rb_cur: 0, rb_pend: None, st_add: 0, st_cmds: 0, st_flush: 0, st_verts: 0, st_pipes: 0, st_binds: 0, t_add: 0.0, t_flush: 0.0, t_wbuf: 0.0, t_present: 0.0, t_copy: 0.0,
+            full_pl, full_bgl, full_ubuf, copy_ub, copy_bg: None, full_samp, copy_pipes: HashMap::default(), out_tex, out_view, readback, rb_cur: 0, rb_pend: None, st_add: 0, st_cmds: 0, st_flush: 0, st_verts: 0, st_pipes: 0, st_binds: 0, t_flush: 0.0, t_wbuf: 0.0, t_present: 0.0, t_copy: 0.0,
         };
         // Platzhalter-Textur (id 0): 1x1 weiß
         let dummy = g.device.create_texture(&wgpu::TextureDescriptor { label: None, size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Rgba8Unorm, usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST, view_formats: &[] });
@@ -225,38 +227,39 @@ impl Gpu {
 
     pub fn clear(&mut self, color: [f32; 4], depth: f32) { self.clear = Some((color, depth)); }
 
-    pub fn add_draw(&mut self, key: u64, wgsl: &mut dyn FnMut() -> String, blend: u32, zmode: u32, uni: &[f32; UNI_FLOATS], tex: [u32; 8], samp: [u8; 8], scissor: [u32; 4], verts: &[GpuV]) {
-        let t0 = std::time::Instant::now();
-        self.add_draw_inner(key, wgsl, blend, zmode, uni, tex, samp, scissor, verts);
-        self.t_add += t0.elapsed().as_secs_f64();
+    /// Platz für ein Primitiv schaffen (notfalls den Durchgang vorzeitig abschicken).
+    pub fn reserve(&mut self, words: usize, idx: usize) {
+        if self.verts.len() + words + 32 > VBUF_WORDS || self.idx.len() + idx > IBUF_LEN || (self.uni.len() as u64 / UNI_STRIDE) as usize + 1 >= UBUF_SLOTS { self.flush(); }
     }
-    fn add_draw_inner(&mut self, key: u64, wgsl: &mut dyn FnMut() -> String, blend: u32, zmode: u32, uni: &[f32; UNI_FLOATS], tex: [u32; 8], samp: [u8; 8], scissor: [u32; 4], verts: &[GpuV]) {
-        if verts.is_empty() { return; }
-        self.st_add += 1; self.st_verts += verts.len() as u64;
-        if self.verts.len() + verts.len() > VBUF_VERTS || (self.uni.len() as u64 / UNI_STRIDE) as usize + 1 >= UBUF_SLOTS { self.flush(); }
-        if !self.shader_src.contains_key(&key) && !self.shaders.contains_key(&key) { self.shader_src.insert(key, wgsl()); }
-        let pk = PipeKey { tev: key, blend: blend & 0xFFFB, zmode: zmode & 0x1F };
-        let ub = bytes_of(uni);
-        // Gleiche Uniform-Daten wie beim letzten Befehl? Dann Slot wiederverwenden bzw. Befehl erweitern.
-        let same_uni = self.cmds.last().map(|l| { let lo = l.uoff as usize; self.uni[lo..lo + ub.len()] == *ub }).unwrap_or(false);
-        if same_uni {
-            let l = self.cmds.last_mut().unwrap();
-            if l.key == pk && l.tex == tex && l.samp == samp && l.scissor == scissor && l.vstart + l.vcount == self.verts.len() as u32 {
-                l.vcount += verts.len() as u32;
-                self.verts.extend_from_slice(verts);
-                return;
-            }
-        }
-        let uoff = if same_uni { self.cmds.last().unwrap().uoff } else {
-            let o = self.uni.len() as u64;
-            self.uni.extend_from_slice(ub);
-            self.uni.resize((o + UNI_STRIDE) as usize, 0);
-            o
-        };
-        let vstart = self.verts.len() as u32;
-        self.verts.extend_from_slice(verts);
-        self.cmds.push(Cmd { key: pk, tex, samp, uoff, vstart, vcount: verts.len() as u32, scissor });
+
+    /// Füllt bis zum nächsten Vielfachen von `stride` auf; liefert den Index des nächsten Vertex.
+    pub fn align_verts(&mut self, stride: usize) -> u32 {
+        let n = self.verts.len().div_ceil(stride);
+        self.verts.resize(n * stride, 0);
+        n as u32
     }
+
+    #[inline]
+    pub fn same_state(&self, su: &Arc<TevSetup>, key: &[u32; 6]) -> bool { matches!(&self.last, Some((s, k)) if Arc::ptr_eq(s, su) && k == key) }
+
+    /// Neuer Zustand. `st` = blend, zmode, cull und Scissor-Register; Letztere stecken aufbereitet in `scissor`.
+    pub fn begin_cmd(&mut self, su: &Arc<TevSetup>, st: [u32; 6], tex: [u32; 8], samp: [u8; 8], scissor: [u32; 4]) {
+        let tev = su.gpu_key();
+        if !self.shader_src.contains_key(&tev) { self.shader_src.insert(tev, su.gen_wgsl()); }
+        let key = PipeKey { tev, blend: st[0] & 0xFFFB, zmode: st[1] & 0x1F, cull: st[2], ntc: su.ntc as u32 };
+        let uni = su.gpu_uniforms(); let ub = bytes_of(&uni);
+        let last_u = self.cmds.last().map(|l| l.uoff as usize).filter(|&o| self.uni[o..o + ub.len()] == *ub);
+        let uoff = last_u.map(|o| o as u64).unwrap_or_else(|| {
+            let o = self.uni.len(); self.uni.extend_from_slice(ub); self.uni.resize(o + UNI_STRIDE as usize, 0); o as u64
+        });
+        self.last = Some((su.clone(), st));
+        if let Some(l) = self.cmds.last() { if l.uoff == uoff && l.key == key && l.tex == tex && l.samp == samp && l.scissor == scissor { return; } }
+        self.cmds.push(Cmd { key, tex, samp, uoff, istart: self.idx.len() as u32, icount: 0, scissor });
+    }
+
+    /// `n` neu angehängte Indizes gehören zum laufenden Befehl.
+    #[inline]
+    pub fn extend_cmd(&mut self, n: u32, verts: u64) { self.st_add += 1; self.st_verts += verts; self.cmds.last_mut().unwrap().icount += n; }
 
     fn make_pipeline(&mut self, k: &PipeKey) {
         if self.pipelines.contains_key(k) { return; }
@@ -294,19 +297,18 @@ impl Gpu {
         let zen = zmode & 1 != 0;
         let cmpf = if zen { match (zmode >> 1) & 7 { 0 => wgpu::CompareFunction::Never, 1 => wgpu::CompareFunction::Less, 2 => wgpu::CompareFunction::Equal, 3 => wgpu::CompareFunction::LessEqual,
             4 => wgpu::CompareFunction::Greater, 5 => wgpu::CompareFunction::NotEqual, 6 => wgpu::CompareFunction::GreaterEqual, _ => wgpu::CompareFunction::Always } } else { wgpu::CompareFunction::Always };
-        let attrs = [
+        let mut attrs = vec![
             wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 0, shader_location: 0 },
-            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 16, shader_location: 1 },
-            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 32, shader_location: 2 },
-            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 48, shader_location: 3 },
-            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 64, shader_location: 4 },
-            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 80, shader_location: 5 },
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Unorm8x4, offset: 16, shader_location: 1 },
         ];
+        for t in 0..k.ntc { attrs.push(wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x2, offset: 20 + 8 * t as u64, shader_location: 2 + t }); }
+        // GX: Vorderseite = im Uhrzeigersinn bei y nach unten, also gegen den Uhrzeigersinn bei y nach oben
+        let cull_mode = match k.cull { 1 => Some(wgpu::Face::Front), 2 => Some(wgpu::Face::Back), _ => None };
         let p = self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: None, layout: Some(&self.pl),
             vertex: wgpu::VertexState { module: m, entry_point: "vs", compilation_options: Default::default(),
-                buffers: &[wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<GpuV>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &attrs }] },
-            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
+                buffers: &[wgpu::VertexBufferLayout { array_stride: 20 + 8 * k.ntc as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &attrs }] },
+            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, front_face: wgpu::FrontFace::Ccw, cull_mode, ..Default::default() },
             depth_stencil: Some(wgpu::DepthStencilState { format: wgpu::TextureFormat::Depth32Float, depth_write_enabled: zmode & 0x10 != 0, depth_compare: cmpf, stencil: Default::default(), bias: Default::default() }),
             multisample: wgpu::MultisampleState::default(),
             fragment: Some(wgpu::FragmentState { module: m, entry_point: "fs", compilation_options: Default::default(),
@@ -339,6 +341,7 @@ impl Gpu {
         if !self.cmds.is_empty() {
             let tw = std::time::Instant::now();
             self.queue.write_buffer(&self.vbuf, 0, bytes_of(&self.verts));
+            self.queue.write_buffer(&self.ibuf, 0, bytes_of(&self.idx));
             self.queue.write_buffer(&self.ubuf, 0, &self.uni);
             self.t_wbuf += tw.elapsed().as_secs_f64();
             let keys: Vec<(PipeKey, [u32; 8], [u8; 8])> = self.cmds.iter().map(|c| (c.key.clone(), c.tex, c.samp)).collect();
@@ -354,23 +357,25 @@ impl Gpu {
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &self.depth_view, depth_ops: Some(wgpu::Operations { load: dl, store: wgpu::StoreOp::Store }), stencil_ops: None }),
                 timestamp_writes: None, occlusion_query_set: None });
             pass.set_vertex_buffer(0, self.vbuf.slice(..));
+            pass.set_index_buffer(self.ibuf.slice(..), wgpu::IndexFormat::Uint32);
             let (mut last_pipe, mut last_bind): (Option<&PipeKey>, Option<([u32; 8], [u8; 8])>) = (None, None);
             for c in &self.cmds {
+                if c.icount == 0 { continue; }
                 if last_pipe != Some(&c.key) { pass.set_pipeline(&self.pipelines[&c.key]); last_pipe = Some(&c.key); }
                 let bk = (c.tex, c.samp); let _ = &last_bind; last_bind = Some(bk);
                 pass.set_bind_group(0, &self.binds[&bk], &[c.uoff as u32]);
                 pass.set_scissor_rect(c.scissor[0], c.scissor[1], c.scissor[2].max(1), c.scissor[3].max(1));
-                pass.draw(c.vstart..c.vstart + c.vcount, 0..1);
+                pass.draw_indexed(c.istart..c.istart + c.icount, 0, 0..1);
             }
         }
         self.queue.submit(Some(enc.finish()));
-        self.verts.clear(); self.uni.clear(); self.cmds.clear();
+        self.verts.clear(); self.idx.clear(); self.uni.clear(); self.cmds.clear(); self.last = None;
     }
 
     // ------------------------------------------------------------ Kopien und Anzeige
 
-    /// EFB-Ausschnitt in eine neue GPU-Textur (GXCopyTex). `sig` = Signatur des Ziel-RAMs.
-    pub fn copy_to_texture(&mut self, rect: [u32; 4], dst: (u32, u32), fmt: u32, addr: u32, sig: u64) {
+    /// EFB-Ausschnitt in eine GPU-Textur (GXCopyTex). `sig` = Signatur des Ziel-RAMs. Liefert true, wenn die Textur neu ist.
+    pub fn copy_to_texture(&mut self, rect: [u32; 4], dst: (u32, u32), fmt: u32, addr: u32, sig: u64) -> bool {
         self.flush();
         // Gleiche Adresse und Groesse: dieselbe GPU-Textur (und Id, damit Bind-Groups gueltig bleiben) neu beschreiben
         let reuse = self.copies.iter().find(|c| c.addr == addr && c.w == dst.0 && c.h == dst.1 && self.textures.contains_key(&c.id)).map(|c| c.id);
@@ -401,6 +406,7 @@ impl Gpu {
         self.queue.submit(Some(enc.finish()));
         self.copies.retain(|c| !(c.addr == addr));
         self.copies.push(CopyEntry { addr, w: dst.0, h: dst.1, fmt, sig, id });
+        reuse.is_none()
     }
 
     /// Präsentiert einen EFB-Ausschnitt gestreckt auf 640x480 und liefert die Pixel (0x00RRGGBB).
@@ -439,7 +445,7 @@ impl Gpu {
         }
         self.rb_pend = Some((self.rb_cur, idx));
         self.rb_cur ^= 1;
-        if crate::gx_flag("GC_GPUSTAT") && self.frame % 60 == 0 { eprintln!("[GPU] pro Frame: Draws {} Cmds {} Flush {} Verts {} | Pipelines gesamt {} Binds gesamt {} Texturen {} | ms/Frame: add {:.1} flush {:.1} (davon write_buffer {:.1}) present-Wait {:.1}", self.st_add / 60, self.st_cmds / 60, self.st_flush / 60, self.st_verts / 60, self.pipelines.len(), self.binds.len(), self.textures.len(), self.t_add * 1000.0 / 60.0, self.t_flush * 1000.0 / 60.0, self.t_wbuf * 1000.0 / 60.0, self.t_present * 1000.0 / 60.0); self.t_add = 0.0; self.t_flush = 0.0; self.t_wbuf = 0.0; self.t_present = 0.0; self.st_add = 0; self.st_cmds = 0; self.st_flush = 0; self.st_verts = 0; }
+        if crate::gx_flag("GC_GPUSTAT") && self.frame % 60 == 0 { eprintln!("[GPU] pro Frame: Draws {} Cmds {} Flush {} Verts {} | Pipelines gesamt {} Binds gesamt {} Texturen {} | ms/Frame: flush {:.1} (davon write_buffer {:.1}) present-Wait {:.1}", self.st_add / 60, self.st_cmds / 60, self.st_flush / 60, self.st_verts / 60, self.pipelines.len(), self.binds.len(), self.textures.len(), self.t_flush * 1000.0 / 60.0, self.t_wbuf * 1000.0 / 60.0, self.t_present * 1000.0 / 60.0); self.t_flush = 0.0; self.t_wbuf = 0.0; self.t_present = 0.0; self.st_add = 0; self.st_cmds = 0; self.st_flush = 0; self.st_verts = 0; }
         self.end_frame();
         out
     }

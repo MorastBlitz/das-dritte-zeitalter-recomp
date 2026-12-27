@@ -54,10 +54,12 @@ struct U { regs: array<vec4<f32>,4>, konst: array<vec4<f32>,4>, su: array<vec4<f
 @group(0) @binding(14) var s5: sampler;
 @group(0) @binding(15) var s6: sampler;
 @group(0) @binding(16) var s7: sampler;
-struct VIn { @location(0) pos: vec4<f32>, @location(1) col: vec4<f32>, @location(2) tc0: vec4<f32>, @location(3) tc1: vec4<f32>, @location(4) tc2: vec4<f32>, @location(5) tc3: vec4<f32> };
-struct VOut { @builtin(position) p: vec4<f32>, @location(0) col: vec4<f32>, @location(1) tc0: vec4<f32>, @location(2) tc1: vec4<f32>, @location(3) tc2: vec4<f32>, @location(4) tc3: vec4<f32> };
-@vertex fn vs(i: VIn) -> VOut { var o: VOut; o.p = i.pos; o.col = i.col; o.tc0 = i.tc0; o.tc1 = i.tc1; o.tc2 = i.tc2; o.tc3 = i.tc3; return o; }
-fn q8(x: f32) -> u32 { return u32(clamp(x, 0.0, 1.0) * 255.0 + 0.5); }
+"#);
+        let list = |f: &dyn Fn(usize) -> String| -> String { (0..self.ntc).map(|i| f(i)).collect() };
+        w.push_str(&format!("struct VIn {{ @location(0) pos: vec4<f32>, @location(1) col: vec4<f32>{} }};\n", list(&|i| format!(", @location({}) tc{}: vec2<f32>", i + 2, i))));
+        w.push_str(&format!("struct VOut {{ @builtin(position) p: vec4<f32>, @location(0) col: vec4<f32>{} }};\n", list(&|i| format!(", @location({}) tc{}: vec2<f32>", i + 1, i))));
+        w.push_str(&format!("@vertex fn vs(i: VIn) -> VOut {{ var o: VOut; o.p = i.pos; o.col = i.col;{} return o; }}\n", list(&|i| format!(" o.tc{0} = i.tc{0};", i))));
+        w.push_str(r#"fn q8(x: f32) -> u32 { return u32(clamp(x, 0.0, 1.0) * 255.0 + 0.5); }
 @fragment fn fs(in: VOut) -> @location(0) vec4<f32> {
   var prev = u.regs[0]; var r0 = u.regs[1]; var r1 = u.regs[2]; var r2 = u.regs[3];
 "#);
@@ -68,7 +70,7 @@ fn q8(x: f32) -> u32 { return u32(clamp(x, 0.0, 1.0) * 255.0 + 0.5); }
             // Textur
             if st.tex_en && st.map < 8 {
                 let c = st.coord.min(7);
-                let tcv = format!("in.tc{}.{}", c / 2, if c % 2 == 0 { "xy" } else { "zw" });
+                let tcv = format!("in.tc{}", c);
                 let su = format!("u.su[{}].{}", c / 2, if c % 2 == 0 { "xy" } else { "zw" });
                 let ts = format!("u.tsz[{}].{}", st.map / 2, if st.map % 2 == 0 { "xy" } else { "zw" });
                 w.push_str(&format!("    let tx = textureSampleLevel(t{m}, s{m}, {tc} * {su} / {ts}, 0.0).{sw};\n", m = st.map, tc = tcv, su = su, ts = ts, sw = sw(((st.a >> 2) & 3) as usize)));

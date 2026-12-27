@@ -1,6 +1,6 @@
 //! Spielt mit GC_FIFOCAP mitgeschnittene Frames ab: Zeit pro Frame und Bildvergleich gegen eine Referenz.
-//!   cargo run --release --example gxbench -- [-n 60] [--save DIR] [--ref DIR] a.gxf b.gxf ...
-use gcsched::gx::{capture::Replay, PROF};
+//!   cargo run --release --example gxbench -- [-n 60] [--prof] [--save DIR] [--ref DIR] a.gxf b.gxf ...
+use gcsched::gx::{capture::Replay, PROF, PROF_ON};
 use std::sync::atomic::Ordering::Relaxed;
 
 fn main() {
@@ -9,6 +9,7 @@ fn main() {
     while let Some(a) = it.next() {
         match a.as_str() {
             "-n" => n = it.next().unwrap().parse().unwrap(),
+            "--prof" => PROF_ON.store(true, Relaxed),   // Aufschlüsselung; kostet selbst Zeit
             "--save" => save = it.next(), "--ref" => refd = it.next(),
             _ => files.push(a),
         }

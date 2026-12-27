@@ -34,13 +34,13 @@ impl Gx {
 
     fn load_state(&mut self, d: &[u8], p: &mut usize) {
         assert_eq!(get(d, p), MAGIC, "keine Mitschnitt-Datei");
-        for v in self.cp.iter_mut().chain(self.bp.iter_mut()) { *v = get(d, p); }
+        for i in 0..256 { let v = get(d, p); self.set_cp(i, v); }
+        for i in 0..256 { let v = get(d, p); self.set_bp(i, v); }
         let n = get(d, p) as usize;
-        self.xf = (0..n).map(|_| get(d, p)).collect();
-        for r in self.creg.iter_mut().chain(self.kreg.iter_mut()) { for c in r { *c = f32::from_bits(get(d, p)); } }
+        for i in 0..n { let v = get(d, p); self.set_xf(i, v); }
+        for k in [false, true] { for i in 0..4 { let c = std::array::from_fn(|_| f32::from_bits(get(d, p))); self.set_tev_color(k, i, c); } }
         self.tluts.clear();
         for _ in 0..get(d, p) { let k = get(d, p); let l = get(d, p) as usize; self.tluts.insert(k, d[*p..*p + l].to_vec()); *p += l; }
-        self.bp_gen += 1; self.setup_cache = None;
     }
 
     /// Nach jeder Präsentation: laufenden Mitschnitt schreiben bzw. den nächsten beginnen.
