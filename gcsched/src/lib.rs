@@ -8,9 +8,11 @@
 pub mod ax;
 pub mod audio;
 pub mod canvas;
+pub mod discs;
 pub mod present;
 pub mod gx;
 pub mod ui;
+pub mod vsync;
 
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -167,6 +169,7 @@ pub extern "C" fn gcs_start_vblank(hz: u32) {
                 }
                 while std::time::Instant::now() < next { std::hint::spin_loop(); }
                 if turbo > 1 && TURBO_OFF.load(Ordering::Relaxed) { period = Duration::from_micros(1_000_000 / hz); }
+                if turbo == 1 { if let Some(p) = vsync::period_60hz() { period = Duration::from_nanos(p); } }
                 next = (next + period).max(std::time::Instant::now() - period);
                 VBLANKS.fetch_add(1, Ordering::Relaxed);
                 gcs_post_event(EV_VBLANK);
@@ -204,6 +207,7 @@ pub extern "C" fn gcs_run_main(f: extern "C" fn()) {
         .unwrap();
     // Hauptthread = Fenster (macOS verlangt das). Ohne Fenster (GC_HEADLESS) einfach warten.
     if std::env::var("GC_HEADLESS").is_ok() {
+        if let Some(r) = std::env::var("GC_SCALE").ok().and_then(|v| v.parse().ok()) { RES.store(r, Ordering::Relaxed); }
         // Skript-Eingaben (GC_SCRIPT/GC_AUTOA) laufen hier in Echtzeit (60 Schritte/s); das Intro wird immer übersprungen.
         let t0 = std::time::Instant::now();
         let tend: Option<u64> = std::env::var("GC_TURBO_FRAME").ok().and_then(|v| v.parse().ok());   // Turbo ab diesem Bild beenden
@@ -228,7 +232,20 @@ pub extern "C" fn gcpad_state() -> u64 { PAD.load(std::sync::atomic::Ordering::R
 /// Beendet GC_TURBO, sobald ein Frame mit mindestens GC_TURBO_UNTIL Draws gezeichnet wurde.
 pub(crate) static TURBO_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub(crate) static GAME_FRAMES: AtomicU64 = AtomicU64::new(0);
-pub(crate) static FRAME: std::sync::Mutex<Option<Vec<u32>>> = std::sync::Mutex::new(None);
+/// Fertige Bilder für das Fenster. Zwei Plätze gleichen Schwankungen aus; bei Rückstand fällt das älteste weg.
+static FRAMES: std::sync::Mutex<std::collections::VecDeque<gx::gpu::Frame>> = std::sync::Mutex::new(std::collections::VecDeque::new());
+pub(crate) static DROPPED: AtomicU32 = AtomicU32::new(0);
+pub(crate) fn push_frame(f: gx::gpu::Frame) {
+    let mut q = FRAMES.lock().unwrap();
+    if q.len() >= 2 { q.pop_front(); DROPPED.fetch_add(1, Ordering::Relaxed); }
+    q.push_back(f);
+}
+pub(crate) fn pop_frame() -> Option<gx::gpu::Frame> { FRAMES.lock().unwrap().pop_front() }
+pub(crate) fn newest_frame() -> Option<gx::gpu::Frame> { FRAMES.lock().unwrap().back().cloned() }
+/// Gewünschte interne Auflösung (1..4 mal 640x480); der Renderer übernimmt sie nach dem laufenden Frame.
+pub static RES: AtomicU32 = AtomicU32::new(1);
+/// Das Fenster übernimmt die Bilder direkt als GPU-Textur.
+pub(crate) static WINDOWED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Diagnose-Schalter aus der Umgebung (einmal eingelesen, danach billig abfragbar).
 pub fn gx_flag(name: &str) -> bool {
@@ -248,5 +265,5 @@ pub(crate) fn pace_tick(kind: usize) {
     if let Some(t) = g[kind].0 { let ms = now.duration_since(t).as_secs_f32() * 1000.0; let b = ((ms / 4.0) as usize).min(11); g[kind].1[b] += 1; }
     g[kind].0 = Some(now);
     let tot: u32 = g[kind].1.iter().sum();
-    if tot >= 300 { eprintln!("[PACE{}] Abstand in 4-ms-Klassen (0-4,4-8,..,44+): {:?}", kind, g[kind].1); g[kind].1 = [0; 12]; }
+    if tot >= 300 { eprintln!("[PACE{}] Abstand in 4-ms-Klassen (0-4,4-8,..,44+): {:?} verworfen {} Bildschirm {:?}", kind, g[kind].1, DROPPED.load(Ordering::Relaxed), vsync::period_60hz()); g[kind].1 = [0; 12]; }
 }

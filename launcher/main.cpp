@@ -19,21 +19,28 @@ static void guest_main() {
 }
 
 namespace gcrecomp { void gc_watch_init(); }
-// Start aus dem .app-Bundle: Pfade stehen in Contents/Resources/launch.cfg (cwd=, dol=, iso=)
+extern "C" int gcdisc_locate(const char* ini, char* disc1, char* disc2, size_t cap);
+
+// Start aus dem .app-Bundle: Arbeitsordner steht in Contents/Resources/launch.cfg (cwd=). Wurde er verschoben, gilt der Ordner neben der App.
+// Die Disc-Images stehen in discs.ini im Arbeitsordner; fehlen sie, fragt ein Dateidialog danach (gcsched/src/discs.rs).
 static bool load_bundle_cfg(std::vector<std::string>& args) {
     char exe[4096]; uint32_t n = sizeof exe;
     if (_NSGetExecutablePath(exe, &n) != 0) return false;
-    std::string cfg = std::string(exe); cfg = cfg.substr(0, cfg.rfind('/')) + "/../Resources/launch.cfg";
-    FILE* f = fopen(cfg.c_str(), "r"); if (!f) return false;
-    char line[4096]; std::string cwd, dol, iso;
+    std::string mac = exe; mac = mac.substr(0, mac.rfind('/'));
+    FILE* f = fopen((mac + "/../Resources/launch.cfg").c_str(), "r"); if (!f) return false;
+    char line[4096]; std::string cwd;
     while (fgets(line, sizeof line, f)) {
         std::string l = line; while (!l.empty() && (l.back() == '\n' || l.back() == '\r')) l.pop_back();
-        if (l.rfind("cwd=", 0) == 0) cwd = l.substr(4); else if (l.rfind("dol=", 0) == 0) dol = l.substr(4); else if (l.rfind("iso=", 0) == 0) iso = l.substr(4);
+        if (l.rfind("cwd=", 0) == 0) cwd = l.substr(4);
     }
     fclose(f);
-    if (cwd.empty() || dol.empty() || iso.empty()) return false;
-    if (chdir(cwd.c_str()) != 0) return false;
-    args = {"third_age", dol, iso, "--run"};
+    auto usable = [](const std::string& d) { return !d.empty() && access((d + "/dol/main.dol").c_str(), R_OK) == 0; };
+    if (!usable(cwd)) cwd = mac + "/../../..";
+    if (!usable(cwd) || chdir(cwd.c_str()) != 0) return false;
+    static char d1[4096], d2[4096];
+    const char* ini = getenv("GC_DISCS");
+    if (!gcdisc_locate(ini ? ini : "discs.ini", d1, d2, sizeof d1)) exit(0);   // Auswahl abgebrochen
+    args = {"third_age", "dol/main.dol", d1, "--run"};
     return true;
 }
 

@@ -5,7 +5,6 @@ set -e
 cd "$(dirname "$0")/.."
 ROOT="$(pwd)"
 APP="$ROOT/The Third Age.app"
-ISO="${ISO:-$ROOT/Das dritte Zeitalter (Germany) (Disc 1).iso}"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp launcher/build/third_age "$APP/Contents/MacOS/third_age"
@@ -28,6 +27,6 @@ cat > "$APP/Contents/Info.plist" <<PL
   <key>NSPrincipalClass</key><string>NSApplication</string>
 </dict></plist>
 PL
-printf 'cwd=%s\ndol=%s\niso=%s\n' "$ROOT" "$ROOT/dol/main.dol" "$ISO" > "$APP/Contents/Resources/launch.cfg"
+printf 'cwd=%s\n' "$ROOT" > "$APP/Contents/Resources/launch.cfg"
 codesign --force --sign - "$APP" >/dev/null 2>&1 || true
 echo "Fertig: $APP  (Start: open \"$APP\")"

@@ -92,5 +92,6 @@ impl Replay {
 
     pub fn wait_gpu(&self) { if let Some(g) = &self.gx.gpu { g.wait_idle(); } }
 
-    pub fn image(&self) -> Vec<u32> { crate::FRAME.lock().unwrap().clone().unwrap_or_default() }
+    /// Pixel (0x00RRGGBB), Breite und Höhe
+    pub fn image(&self) -> (Vec<u32>, u32, u32) { let f = crate::newest_frame().unwrap(); (f.px, f.w, f.h) }
 }

@@ -24,6 +24,7 @@ __pycache__/
 /gc.log
 /pid
 /settings.ini
+/discs.ini
 /.remember/
 /.claude/
 .DS_Store

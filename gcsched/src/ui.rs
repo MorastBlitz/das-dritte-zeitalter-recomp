@@ -4,7 +4,7 @@
 use crate::canvas::{Canvas, Fonts};
 use crate::present::{Presenter, FILTERS};
 use gilrs::{Axis, Button, EventType, Gilrs};
-use minifb::{Key, KeyRepeat, Scale, Window, WindowOptions};
+use minifb::{Key, KeyRepeat, Window, WindowOptions};
 use std::sync::atomic::Ordering;
 
 macro_rules! keytab { ($($k:ident),* $(,)?) => { &[$((Key::$k, stringify!($k))),*] }; }
@@ -47,6 +47,8 @@ pub struct Settings {
     pub stats: bool,
     pub volume: u8,   // Prozent
     pub filter: u8,   // Index in present::FILTERS
+    pub res: u8,      // interne Auflösung, 1..4 mal 640x480
+    pub frame: bool,  // Fernsehgehäuse um das Bild (Röhrenfilter, 4:3)
     pub sens: [u8; 2], // Empfindlichkeit linker Stick / C-Stick in Prozent
     pub kb: Vec<Key>,
     pub pad: Vec<Button>,
@@ -56,7 +58,7 @@ impl Settings {
     pub fn default() -> Settings {
         use Key::*;
         Settings {
-            aspect: 0, scale: 1, deadzone: 15, skip_intro: false, stats: false, volume: 100, filter: 0, sens: [100; 2],
+            aspect: 0, scale: 1, deadzone: 15, skip_intro: false, stats: false, volume: 100, filter: 0, res: 3, frame: true, sens: [100; 2],
             kb: vec![X, Z, S, A, Enter, W, Q, E, I, K, J, L, Up, Down, Left, Right, T, G, F, H],
             pad: vec![Button::South, Button::West, Button::East, Button::North, Button::Start, Button::RightTrigger,
                       Button::LeftTrigger2, Button::RightTrigger2, Button::DPadUp, Button::DPadDown, Button::DPadLeft, Button::DPadRight],
@@ -75,6 +77,8 @@ impl Settings {
                     "skip_intro" => s.skip_intro = v == "1",
                     "stats" => s.stats = v == "1",
                     "filter" => s.filter = v.parse().unwrap_or(0).min(FILTERS.len() as u8 - 1),
+                    "res" => s.res = v.parse().unwrap_or(3).clamp(1, 4),
+                    "frame" => s.frame = v == "1",
                     "sens_stick" => s.sens[0] = v.parse().unwrap_or(100).clamp(50, 200),
                     "sens_cstick" => s.sens[1] = v.parse().unwrap_or(100).clamp(50, 200),
                     "volume" => s.volume = v.parse().unwrap_or(100).min(100),
@@ -90,7 +94,7 @@ impl Settings {
         s
     }
     pub fn save(&self) {
-        let mut t = format!("aspect={}\nscale={}\ndeadzone={}\nskip_intro={}\nstats={}\nvolume={}\nfilter={}\nsens_stick={}\nsens_cstick={}\n", self.aspect, self.scale, self.deadzone, self.skip_intro as u8, self.stats as u8, self.volume, self.filter, self.sens[0], self.sens[1]);
+        let mut t = format!("aspect={}\nscale={}\ndeadzone={}\nskip_intro={}\nstats={}\nvolume={}\nfilter={}\nres={}\nframe={}\nsens_stick={}\nsens_cstick={}\n", self.aspect, self.scale, self.deadzone, self.skip_intro as u8, self.stats as u8, self.volume, self.filter, self.res, self.frame as u8, self.sens[0], self.sens[1]);
         for (i, a) in ACTIONS.iter().enumerate() {
             t += &format!("kb.{}={}\n", a.0, key_name(self.kb[i]));
             if i < NBTN { t += &format!("pad.{}={}\n", a.0, btn_name(self.pad[i])); }
@@ -150,7 +154,8 @@ impl Menu {
                 ("Speicherkarte".into(), v)
             }
             Page::Display => ("Bild, Ton und Start".into(), vec![
-                adj("Seitenverhältnis", aspect_name(st.aspect).into()), adj("Fenstergröße", format!("{}x", st.scale)), adj("Bildfilter", FILTERS[st.filter as usize].into()),
+                adj("Seitenverhältnis", aspect_name(st.aspect).into()), adj("Fenstergröße", format!("{}x", st.scale)), adj("Auflösung des Spiels", format!("{}x ({} × {})", st.res, 640 * st.res as u32, 480 * st.res as u32)),
+                adj("Bildfilter", FILTERS[st.filter as usize].into()), adj("Fernsehgehäuse (bei Röhre und 4:3)", onoff(st.frame)),
                 adj("Lautstärke", format!("{} %", st.volume)), adj("Intro überspringen", onoff(st.skip_intro)), adj("FPS und Auslastung anzeigen (F2)", onoff(st.stats)), go("Zurück")]),
             Page::Keys => {
                 let mut v: Vec<Item> = ACTIONS.iter().enumerate().map(|(i, a)| val(a.1, if self.capture && i == self.cur { "Taste drücken …".into() } else { key_label(st.kb[i]).into() })).collect();
@@ -171,7 +176,7 @@ impl Menu {
     /// Verarbeitet Eingaben; liefert true, wenn das Fenster neu aufgebaut werden muss.
     fn update(&mut self, win: &Window, nav: &Nav, pad_btn: Option<Button>, st: &mut Settings, gp: &Gp) -> bool {
         let n = self.items(st, gp).1.len();
-        let mut rebuild = false;
+        let mut refit = false;
         if self.capture {
             if win.is_key_pressed(Key::Escape, KeyRepeat::No) { self.capture = false; return false; }
             match self.page {
@@ -201,13 +206,15 @@ impl Menu {
                     (Page::Main, 4) if matches!(nav, Nav::Ok) => { let d = Settings::default(); st.kb = d.kb; st.pad = d.pad; st.deadzone = d.deadzone; st.sens = d.sens; st.stats = d.stats; st.save(); self.msg = "Belegung und Sticks sind zurückgesetzt.".into(); }
                     (Page::Main, 5) if matches!(nav, Nav::Ok) => self.open = false,
                     (Page::Main, 6) if matches!(nav, Nav::Ok) => std::process::exit(0),
-                    (Page::Display, 0) => { st.aspect = ((st.aspect as i32 + dir).rem_euclid(3)) as u8; st.save(); rebuild = true; }
-                    (Page::Display, 1) => { st.scale = if st.scale == 1 { 2 } else { 1 }; st.save(); rebuild = true; }
-                    (Page::Display, 2) => { st.filter = (st.filter as i32 + dir).rem_euclid(FILTERS.len() as i32) as u8; st.save(); }
-                    (Page::Display, 3) => { st.volume = (st.volume as i32 + 10 * dir).clamp(0, 100) as u8; st.save(); crate::audio::VOLUME.store(st.volume as u32, Ordering::Relaxed); }
-                    (Page::Display, 4) => { st.skip_intro = !st.skip_intro; st.save(); }
-                    (Page::Display, 5) => { st.stats = !st.stats; st.save(); }
-                    (Page::Display, 6) if matches!(nav, Nav::Ok) => { self.page = Page::Main; self.cur = 0; }
+                    (Page::Display, 0) => { st.aspect = ((st.aspect as i32 + dir).rem_euclid(3)) as u8; st.save(); refit = true; }
+                    (Page::Display, 1) => { st.scale = if st.scale == 1 { 2 } else { 1 }; st.save(); refit = true; }
+                    (Page::Display, 2) => { st.res = (st.res as i32 + dir).clamp(1, 4) as u8; st.save(); crate::RES.store(st.res as u32, Ordering::Relaxed); }
+                    (Page::Display, 3) => { st.filter = (st.filter as i32 + dir).rem_euclid(FILTERS.len() as i32) as u8; st.save(); refit = true; }
+                    (Page::Display, 4) => { st.frame = !st.frame; st.save(); refit = true; }
+                    (Page::Display, 5) => { st.volume = (st.volume as i32 + 10 * dir).clamp(0, 100) as u8; st.save(); crate::audio::VOLUME.store(st.volume as u32, Ordering::Relaxed); }
+                    (Page::Display, 6) => { st.skip_intro = !st.skip_intro; st.save(); }
+                    (Page::Display, 7) => { st.stats = !st.stats; st.save(); }
+                    (Page::Display, 8) if matches!(nav, Nav::Ok) => { self.page = Page::Main; self.cur = 0; }
                     (Page::Card, i) if i < 6 && matches!(nav, Nav::Ok) => {
                         let src = std::env::var("GC_MEMCARD").unwrap_or_else(|_| "memcard_A.raw".into());
                         let slot = format!("memcard_slot{}.raw", i % 3 + 1);
@@ -230,7 +237,7 @@ impl Menu {
             }
             Nav::None => {}
         }
-        rebuild
+        refit
     }
 
     fn draw(&self, c: &mut Canvas, f: &mut Fonts, st: &Settings, gp: &Gp) {
@@ -275,14 +282,8 @@ impl Menu {
 fn unit(c: &Canvas) -> f32 { (c.w as f32 / 960.0).min(c.h as f32 / 720.0).max(0.5) }
 
 // ---------------------------------------------------------------- Fenster und Eingabe
-fn make_window(st: &Settings) -> Window {
-    let (w, h) = if st.aspect == 1 { (854usize, 480usize) } else { (640, 480) };
-    let opts = WindowOptions {
-        resize: true,
-        scale: if st.scale == 2 { Scale::X2 } else { Scale::X1 },
-        ..Default::default()
-    };
-    let mut win = Window::new("The Third Age (Recompiled)", w, h, opts).expect("Fenster");
+fn make_window() -> Window {
+    let mut win = Window::new("The Third Age (Recompiled)", 640, 480, WindowOptions { resize: true, ..Default::default() }).expect("Fenster");
     win.set_target_fps(0);  // kein eigener Limiter: es wird genau dann gezeichnet, wenn das Spiel ein neues Bild liefert
     win
 }
@@ -375,14 +376,18 @@ impl Stats {
 pub fn window_loop(done: &dyn Fn() -> bool) {
     let mut st = Settings::load();
     let mut gp = Gp { gilrs: Gilrs::new().ok() };
-    let mut win = make_window(&st);
+    if let Some(r) = std::env::var("GC_SCALE").ok().and_then(|v| v.parse().ok()) { st.res = r; }
+    crate::RES.store(st.res as u32, Ordering::Relaxed);
+    crate::WINDOWED.store(true, Ordering::Relaxed);
+    if std::env::var("GC_NODISPSYNC").is_err() { crate::vsync::start(); }
+    let mut win = make_window();
     let mut out = Presenter::new(&win).expect("Bildausgabe");
+    out.fit_window(&st);
     let mut fonts = Fonts::load();
     let mut shown = String::new();   // Inhalt der Menüebene beim letzten Zeichnen
-    let mut last: Vec<u32> = vec![0; 640 * 480];
     // GC_UIFRAME=<PPM 640x480>: festes Bild statt des Spielbilds (zum Prüfen der Filter)
     let test_img = std::env::var("GC_UIFRAME").ok().and_then(|f| std::fs::read(f).ok()).map(|d| d[d.len() - 640 * 480 * 3..].chunks_exact(3).map(|p| (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32).collect::<Vec<u32>>());
-    if let Some(t) = &test_img { last = t.clone(); }
+    if let Some(t) = &test_img { out.set_pixels(t, 640, 480); }
     let mut menu = Menu { open: false, page: Page::Main, cur: 0, capture: false, msg: String::new() };
     let mut hint = 360u32;
     if let Ok(v) = std::env::var("GC_MENU") { menu.open = true; menu.page = match v.as_str() { "1" => Page::Display, "2" => Page::Keys, "3" => Page::Pad, "4" => Page::Card, _ => Page::Main }; }
@@ -394,7 +399,10 @@ pub fn window_loop(done: &dyn Fn() -> bool) {
     let mut stats = Stats::new();
     while win.is_open() && !done() {
         let mut newf = false;
-        if let Some(fr) = crate::FRAME.lock().unwrap().take() { if test_img.is_none() { last = fr; } newf = true; }
+        if let Some(fr) = crate::pop_frame() {
+            newf = true;
+            if test_img.is_none() { if let Some(t) = &fr.tex { out.set_frame(t); } else if !fr.px.is_empty() { out.set_pixels(&fr.px, fr.w, fr.h); } }
+        }
         // Gamepad-Ereignisse
         let mut pad_btn: Option<Button> = None; let mut pad_nav = Nav::None; let mut toggle = false;
         if let Some(g) = gp.gilrs.as_mut() {
@@ -415,7 +423,7 @@ pub fn window_loop(done: &dyn Fn() -> bool) {
         if win.is_key_pressed(Key::F2, KeyRepeat::No) { st.stats = !st.stats; st.save(); }
         stats.update(frames);
         if toggle { menu.open = !menu.open; menu.capture = false; menu.page = Page::Main; menu.cur = 0; }
-        let mut rebuild = false;
+        let mut refit = false;
         if menu.open {
             let nav = if let Nav::None = pad_nav {
                 if win.is_key_pressed(Key::Up, KeyRepeat::Yes) { Nav::Up }
@@ -429,7 +437,7 @@ pub fn window_loop(done: &dyn Fn() -> bool) {
             let nav = match nav_script.iter().find(|(f, _)| *f == frames && nav_done != frames) {
                 Some((_, c)) => { nav_done = frames; match c.as_str() { "u" => Nav::Up, "d" => Nav::Down, "l" => Nav::Left, "r" => Nav::Right, "o" => Nav::Ok, "b" => Nav::Back, _ => Nav::None } }
                 None => nav };
-            rebuild = menu.update(&win, &nav, pad_btn, &mut st, &gp);
+            refit = menu.update(&win, &nav, pad_btn, &mut st, &gp);
             crate::PAD.store(0x0000_0000_8080_8080_0000, Ordering::Relaxed);
         } else {
             crate::PAD.store(compute_pad(&win, &st, &gp.gilrs), Ordering::Relaxed);
@@ -449,13 +457,10 @@ pub fn window_loop(done: &dyn Fn() -> bool) {
             if st.stats && !menu.open { stats.draw(&mut c, &mut fonts); }
             out.set_overlay(&c.px); shown = key;
         }
-        if newf { out.set_frame(&last); }
-        out.draw(st.aspect, st.filter);
+        out.draw(&st);
         frames += 1;
-        if frames == shot_at { if let Ok(path) = std::env::var("GC_UISHOT") { out.screenshot(st.aspect, st.filter, &path); } }
+        if frames == shot_at { if let Ok(path) = std::env::var("GC_UISHOT") { out.screenshot(&st, &path); } }
         win.update(); if newf { crate::pace_tick(1); }
-        if rebuild {
-            drop(out); win = make_window(&st); out = Presenter::new(&win).expect("Bildausgabe"); out.set_frame(&last); shown.clear();
-        }
+        if refit { out.fit_window(&st); }
     }
 }

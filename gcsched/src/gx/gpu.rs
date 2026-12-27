@@ -33,10 +33,28 @@ struct TexEntry { _tex: wgpu::Texture, view: wgpu::TextureView, w: u32, h: u32, 
 
 struct CopyEntry { addr: u32, w: u32, h: u32, fmt: u32, sig: u64, id: u32 }
 
+/// Fertiges Bild. Das Fenster öffnet dieselbe Metal-Textur auf seinem eigenen Gerät (present.rs), ohne Umweg über den Hauptspeicher.
+pub struct OutTex { pub id: u64, raw: metal::Texture, tex: wgpu::Texture, rb: wgpu::Buffer, pub w: u32, pub h: u32 }
+unsafe impl Send for OutTex {}
+unsafe impl Sync for OutTex {}
+impl OutTex {
+    /// Dieselbe Metal-Textur auf einem (anderen) wgpu-Gerät öffnen. Es muss auf derselben GPU liegen.
+    pub fn open(&self, d: &wgpu::Device) -> wgpu::Texture { open_raw(&self.raw, d, self.w, self.h) }
+}
+fn open_raw(raw: &metal::Texture, d: &wgpu::Device, w: u32, h: u32) -> wgpu::Texture {
+    use wgpu::hal::{api::Metal, metal::Device as HalDevice, CopyExtent};
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let desc = wgpu::TextureDescriptor { label: None, size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format, usage: OUT_USAGE, view_formats: &[] };
+    unsafe { d.create_texture_from_hal::<Metal>(HalDevice::texture_from_raw(raw.clone(), format, metal::MTLTextureType::D2, 1, 1, CopyExtent { width: w, height: h, depth: 1 }), &desc) }
+}
+const OUT_USAGE: wgpu::TextureUsages = wgpu::TextureUsages::RENDER_ATTACHMENT.union(wgpu::TextureUsages::COPY_SRC).union(wgpu::TextureUsages::TEXTURE_BINDING);
+/// `px` (0x00RRGGBB) ist nur ohne Fenster oder für Bildschirmfotos gefüllt.
+#[derive(Clone)]
+pub struct Frame { pub tex: Option<Arc<OutTex>>, pub px: Vec<u32>, pub w: u32, pub h: u32 }
+
 pub struct Gpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
-    efb_color: wgpu::Texture,
     efb_color_view: wgpu::TextureView,
     depth_view: wgpu::TextureView,
     bgl: wgpu::BindGroupLayout,
@@ -69,12 +87,11 @@ pub struct Gpu {
     copy_bg: Option<wgpu::BindGroup>,
     full_samp: wgpu::Sampler,
     copy_pipes: HashMap<u32, wgpu::RenderPipeline>,
-    out_tex: wgpu::Texture,
-    out_view: wgpu::TextureView,
-    readback: [wgpu::Buffer; 2],
-    rb_cur: usize,
+    /// Interne Auflösung als Vielfaches von 640x528
+    scale: u32,
+    outs: Vec<Arc<OutTex>>,
     pub st_add: u64, pub st_cmds: u64, pub st_flush: u64, pub st_verts: u64, pub st_pipes: u64, pub st_binds: u64, pub t_flush: f64, pub t_wbuf: f64, pub t_present: f64, pub t_copy: f64,
-    rb_pend: Option<(usize, wgpu::SubmissionIndex)>,
+    pend: Option<(Arc<OutTex>, wgpu::SubmissionIndex, bool)>,
 }
 
 fn bytes_of<T>(v: &[T]) -> &[u8] { unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, std::mem::size_of_val(v)) } }
@@ -112,17 +129,8 @@ impl Gpu {
         }, None)).ok()?;
         eprintln!("[GPU] {}", adapter.get_info().name);
 
-        let mk_tex = |w: u32, h: u32, fmt: wgpu::TextureFormat, usage: wgpu::TextureUsages| device.create_texture(&wgpu::TextureDescriptor {
-            label: None, size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1,
-            dimension: wgpu::TextureDimension::D2, format: fmt, usage, view_formats: &[] });
-        let efb_color = mk_tex(EFB_W, EFB_H, wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC);
-        let efb_color_view = efb_color.create_view(&Default::default());
-        let depth = mk_tex(EFB_W, EFB_H, wgpu::TextureFormat::Depth32Float, wgpu::TextureUsages::RENDER_ATTACHMENT);
-        let depth_view = depth.create_view(&Default::default());
-        let out_tex = mk_tex(640, 480, wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
-        let out_view = out_tex.create_view(&Default::default());
-        let mkrb = || device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 2560 * 480, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
-        let readback = [mkrb(), mkrb()];
+        let scale = crate::RES.load(std::sync::atomic::Ordering::Relaxed).clamp(1, 4);
+        let (efb_color_view, depth_view) = Self::make_efb(&device, scale);
 
         // Haupt-Bindgruppe: Uniform (dynamisch) + 8 Texturen + 8 Sampler
         let mut ents = vec![wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::FRAGMENT,
@@ -162,12 +170,12 @@ impl Gpu {
         let full_samp = device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
 
         let mut g = Gpu {
-            device, queue, efb_color, efb_color_view, depth_view, bgl, pl, vbuf, ibuf, ubuf, last: None,
+            device, queue, efb_color_view, depth_view, bgl, pl, vbuf, ibuf, ubuf, last: None,
             verts: Vec::with_capacity(1 << 20), idx: Vec::with_capacity(1 << 18), uni: Vec::new(), cmds: Vec::new(),
             shader_src: HashMap::default(), shaders: HashMap::default(), pipelines: HashMap::default(), samplers,
             textures: HashMap::default(), by_ptr: HashMap::default(), next_id: 1, binds: HashMap::default(), copies: Vec::new(),
             clear: Some(([0.0, 0.0, 0.0, 1.0], 1.0)), frame: 0,
-            full_pl, full_bgl, full_ubuf, copy_ub, copy_bg: None, full_samp, copy_pipes: HashMap::default(), out_tex, out_view, readback, rb_cur: 0, rb_pend: None, st_add: 0, st_cmds: 0, st_flush: 0, st_verts: 0, st_pipes: 0, st_binds: 0, t_flush: 0.0, t_wbuf: 0.0, t_present: 0.0, t_copy: 0.0,
+            full_pl, full_bgl, full_ubuf, copy_ub, copy_bg: None, full_samp, copy_pipes: HashMap::default(), scale, outs: Vec::new(), pend: None, st_add: 0, st_cmds: 0, st_flush: 0, st_verts: 0, st_pipes: 0, st_binds: 0, t_flush: 0.0, t_wbuf: 0.0, t_present: 0.0, t_copy: 0.0,
         };
         // Platzhalter-Textur (id 0): 1x1 weiß
         let dummy = g.device.create_texture(&wgpu::TextureDescriptor { label: None, size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Rgba8Unorm, usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST, view_formats: &[] });
@@ -366,7 +374,7 @@ impl Gpu {
                 if last_pipe != Some(&c.key) { pass.set_pipeline(&self.pipelines[&c.key]); last_pipe = Some(&c.key); }
                 let bk = (c.tex, c.samp); let _ = &last_bind; last_bind = Some(bk);
                 pass.set_bind_group(0, &self.binds[&bk], &[c.uoff as u32]);
-                pass.set_scissor_rect(c.scissor[0], c.scissor[1], c.scissor[2].max(1), c.scissor[3].max(1));
+                let s = self.scale; pass.set_scissor_rect(c.scissor[0] * s, c.scissor[1] * s, c.scissor[2].max(1) * s, c.scissor[3].max(1) * s);
                 pass.draw_indexed(c.istart..c.istart + c.icount, 0, 0..1);
             }
         }
@@ -380,8 +388,8 @@ impl Gpu {
     pub fn copy_to_texture(&mut self, rect: [u32; 4], dst: (u32, u32), fmt: u32, addr: u32, sig: u64) -> bool {
         self.flush();
         // Gleiche Adresse und Groesse: dieselbe GPU-Textur (und Id, damit Bind-Groups gueltig bleiben) neu beschreiben
-        let reuse = self.copies.iter().find(|c| c.addr == addr && c.w == dst.0 && c.h == dst.1 && self.textures.contains_key(&c.id)).map(|c| c.id);
-        let id = match reuse { Some(i) => { if let Some(e) = self.textures.get_mut(&i) { e.last_use = self.frame; } i } None => self.new_texture(dst.0, dst.1, None, true) };
+        let reuse = self.copies.iter().find(|c| c.addr == addr && c.w == dst.0 && c.h == dst.1 && self.textures.get(&c.id).is_some_and(|t| t.w == dst.0 * self.scale)).map(|c| c.id);
+        let id = match reuse { Some(i) => { if let Some(e) = self.textures.get_mut(&i) { e.last_use = self.frame; } i } None => self.new_texture(dst.0 * self.scale, dst.1 * self.scale, None, true) };
         let ubuf = [rect[0] as f32, rect[1] as f32, rect[2] as f32, rect[3] as f32, 0.0, 0.0, 0.0, 0.0, fmt as f32, 0.0, 0.0, 0.0];
         self.queue.write_buffer(&self.copy_ub, 0, bytes_of(&ubuf));   // write_buffer wirkt vor dem naechsten submit: Wiederverwendung ist reihenfolgesicher
         if !self.copy_pipes.contains_key(&0) {
@@ -411,45 +419,74 @@ impl Gpu {
         reuse.is_none()
     }
 
-    /// Präsentiert einen EFB-Ausschnitt gestreckt auf 640x480 und liefert die Pixel (0x00RRGGBB).
-    pub fn present(&mut self, rect: [u32; 4]) -> Vec<u32> {
+    /// Streckt einen EFB-Ausschnitt auf 640x480 (mal interne Auflösung) und liefert das fertige Bild des VORIGEN Frames.
+    /// Dadurch muss nie auf den laufenden Frame gewartet werden: CPU und GPU arbeiten parallel.
+    pub fn present(&mut self, rect: [u32; 4]) -> Frame {
         self.flush();
+        let (w, h) = (640 * self.scale, 480 * self.scale);
+        // Freies Zielbild (niemand zeigt es mehr an), sonst ein neues
+        self.outs.retain(|o| o.w == w);
+        let out = match self.outs.iter().find(|o| Arc::strong_count(o) == 1) { Some(o) => o.clone(), None => {
+            static ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+            let d = metal::TextureDescriptor::new();
+            d.set_texture_type(metal::MTLTextureType::D2); d.set_pixel_format(metal::MTLPixelFormat::RGBA8Unorm); d.set_width(w as u64); d.set_height(h as u64);
+            d.set_storage_mode(metal::MTLStorageMode::Private); d.set_usage(metal::MTLTextureUsage::RenderTarget | metal::MTLTextureUsage::ShaderRead);
+            let raw = unsafe { self.device.as_hal::<wgpu::hal::api::Metal, _, _>(|h| h.expect("Metal").raw_device().lock().new_texture(&d)) }.unwrap();
+            let tex = open_raw(&raw, &self.device, w, h);
+            let rb = self.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (w * h * 4) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+            let o = Arc::new(OutTex { id: ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed), raw, tex, rb, w, h }); self.outs.push(o.clone()); o } };
         let ubuf = [rect[0] as f32, rect[1] as f32, rect[2] as f32, rect[3] as f32, 0.0, 0.0, 0.0, 0.0, 99.0, 0.0, 0.0, 0.0];
         self.queue.write_buffer(&self.full_ubuf, 0, bytes_of(&ubuf));
         let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &self.full_bgl, entries: &[
             wgpu::BindGroupEntry { binding: 0, resource: self.full_ubuf.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&self.efb_color_view) },
             wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.full_samp) } ] });
+        let view = out.tex.create_view(&Default::default());
         let mut enc = self.device.create_command_encoder(&Default::default());
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: None,
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &self.out_view, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })],
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &view, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })],
                 depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None });
             pass.set_pipeline(&self.full_pl); pass.set_bind_group(0, &bg, &[]); pass.draw(0..3, 0..1);
         }
-        enc.copy_texture_to_buffer(
-            wgpu::ImageCopyTexture { texture: &self.out_tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-            wgpu::ImageCopyBuffer { buffer: &self.readback[self.rb_cur], layout: wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(2560), rows_per_image: Some(480) } },
-            wgpu::Extent3d { width: 640, height: 480, depth_or_array_layers: 1 });
+        // Pixel im Hauptspeicher brauchen nur Tests und Bildschirmfotos; das Fenster liest die Textur direkt.
+        let read = !crate::WINDOWED.load(std::sync::atomic::Ordering::Relaxed) || crate::gx_flag("GC_SHOTEVERY");
+        if read {
+            enc.copy_texture_to_buffer(out.tex.as_image_copy(), wgpu::ImageCopyBuffer { buffer: &out.rb, layout: wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: None } }, out.tex.size());
+        }
         let idx = self.queue.submit(Some(enc.finish()));
-        // Doppelpuffer: das Bild des vorigen Frames auslesen (kein Warten auf den aktuellen) -> CPU und GPU laufen parallel
-        self.readback[self.rb_cur].slice(..).map_async(wgpu::MapMode::Read, |_| {});
-        let mut out = vec![0u32; 640 * 480];
-        if let Some((p, pidx)) = self.rb_pend.take() {
+        if read { out.rb.slice(..).map_async(wgpu::MapMode::Read, |_| {}); }
+        let mut fr = Frame { tex: None, px: if read { vec![0u32; (w * h) as usize] } else { vec![] }, w, h };
+        if let Some((o, pidx, pread)) = self.pend.take() {
             let tp = std::time::Instant::now();
             self.device.poll(wgpu::Maintain::WaitForSubmissionIndex(pidx));
             self.t_present += tp.elapsed().as_secs_f64();
-            {
-                let data = self.readback[p].slice(..).get_mapped_range();
-                for (i, px) in data.chunks_exact(4).enumerate() { out[i] = ((px[0] as u32) << 16) | ((px[1] as u32) << 8) | px[2] as u32; }
+            if pread {
+                { let data = o.rb.slice(..).get_mapped_range();
+                  fr.px = data.chunks_exact(4).map(|px| ((px[0] as u32) << 16) | ((px[1] as u32) << 8) | px[2] as u32).collect(); }
+                o.rb.unmap();
             }
-            self.readback[p].unmap();
+            (fr.w, fr.h) = (o.w, o.h); fr.tex = Some(o);
         }
-        self.rb_pend = Some((self.rb_cur, idx));
-        self.rb_cur ^= 1;
+        self.pend = Some((out, idx, read));
         if crate::gx_flag("GC_GPUSTAT") && self.frame % 60 == 0 { eprintln!("[GPU] pro Frame: Draws {} Cmds {} Flush {} Verts {} | Pipelines gesamt {} Binds gesamt {} Texturen {} | ms/Frame: flush {:.1} (davon write_buffer {:.1}) present-Wait {:.1}", self.st_add / 60, self.st_cmds / 60, self.st_flush / 60, self.st_verts / 60, self.pipelines.len(), self.binds.len(), self.textures.len(), self.t_flush * 1000.0 / 60.0, self.t_wbuf * 1000.0 / 60.0, self.t_present * 1000.0 / 60.0); self.t_flush = 0.0; self.t_wbuf = 0.0; self.t_present = 0.0; self.st_add = 0; self.st_cmds = 0; self.st_flush = 0; self.st_verts = 0; }
         self.end_frame();
-        out
+        let s = crate::RES.load(std::sync::atomic::Ordering::Relaxed).clamp(1, 4);
+        if s != self.scale { self.set_scale(s); }
+        fr
+    }
+
+    /// Interne Auflösung wechseln (zwischen zwei Frames). Kopien des alten Maßstabs bleiben gültig, bis das Spiel sie erneuert.
+    fn set_scale(&mut self, s: u32) {
+        (self.efb_color_view, self.depth_view) = Self::make_efb(&self.device, s);
+        self.scale = s; self.copy_bg = None;
+        self.clear = Some(([0.0, 0.0, 0.0, 1.0], 1.0));
+    }
+
+    fn make_efb(d: &wgpu::Device, s: u32) -> (wgpu::TextureView, wgpu::TextureView) {
+        let mk = |format, usage| d.create_texture(&wgpu::TextureDescriptor { label: None, size: wgpu::Extent3d { width: EFB_W * s, height: EFB_H * s, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1,
+            dimension: wgpu::TextureDimension::D2, format, usage, view_formats: &[] }).create_view(&Default::default());
+        (mk(wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING), mk(wgpu::TextureFormat::Depth32Float, wgpu::TextureUsages::RENDER_ATTACHMENT))
     }
 
     /// Wartet, bis die GPU alles Abgeschickte fertig hat (Messungen).
