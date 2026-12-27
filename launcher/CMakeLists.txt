@@ -14,4 +14,4 @@ add_executable(third_age main.cpp os_sched.cpp dsp_hle.cpp di_hle.cpp si_hle.cpp
 add_dependencies(third_age gcsched_build)
 target_include_directories(third_age PRIVATE ../recompiled)
 target_compile_options(third_age PRIVATE -O1 -w -fwrapv)
-target_link_libraries(third_age PRIVATE gcrecomp_runtime gcrecomp_tools ${GCSCHED_LIB} "-framework Cocoa" "-framework CoreFoundation" "-framework CoreGraphics" "-framework AppKit" "-framework Foundation" "-framework Metal" "-framework QuartzCore" "-framework IOKit" "-framework CoreServices" "-framework Carbon" "-framework MetalKit")
+target_link_libraries(third_age PRIVATE gcrecomp_runtime gcrecomp_tools ${GCSCHED_LIB} "-framework Cocoa" "-framework CoreFoundation" "-framework CoreGraphics" "-framework AppKit" "-framework Foundation" "-framework Metal" "-framework QuartzCore" "-framework IOKit" "-framework CoreServices" "-framework Carbon" "-framework MetalKit" "-framework AudioToolbox")

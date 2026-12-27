@@ -44,6 +44,7 @@ pub struct Settings {
     pub deadzone: u8, // Prozent
     pub skip_intro: bool,
     pub stats: bool,
+    pub volume: u8,   // Prozent
     pub kb: Vec<Key>,
     pub pad: Vec<Button>,
 }
@@ -52,7 +53,7 @@ impl Settings {
     pub fn default() -> Settings {
         use Key::*;
         Settings {
-            aspect: 0, scale: 1, deadzone: 15, skip_intro: false, stats: false,
+            aspect: 0, scale: 1, deadzone: 15, skip_intro: false, stats: false, volume: 100,
             kb: vec![X, Z, S, A, Enter, W, Q, E, I, K, J, L, Up, Down, Left, Right, T, G, F, H],
             pad: vec![Button::South, Button::West, Button::East, Button::North, Button::Start, Button::RightTrigger,
                       Button::LeftTrigger2, Button::RightTrigger2, Button::DPadUp, Button::DPadDown, Button::DPadLeft, Button::DPadRight],
@@ -70,6 +71,7 @@ impl Settings {
                     "scale" => s.scale = v.parse().unwrap_or(1).clamp(1, 2),
                     "skip_intro" => s.skip_intro = v == "1",
                     "stats" => s.stats = v == "1",
+                    "volume" => s.volume = v.parse().unwrap_or(100).min(100),
                     "deadzone" => s.deadzone = v.parse().unwrap_or(15).min(50),
                     _ => {
                         if let Some(id) = k.strip_prefix("kb.") { if let (Some(i), Some(key)) = (ACTIONS.iter().position(|a| a.0 == id), key_from(v)) { s.kb[i] = key; } }
@@ -78,10 +80,11 @@ impl Settings {
                 }
             }
         }
+        crate::audio::VOLUME.store(s.volume as u32, std::sync::atomic::Ordering::Relaxed);
         s
     }
     pub fn save(&self) {
-        let mut t = format!("aspect={}\nscale={}\ndeadzone={}\nskip_intro={}\nstats={}\n", self.aspect, self.scale, self.deadzone, self.skip_intro as u8, self.stats as u8);
+        let mut t = format!("aspect={}\nscale={}\ndeadzone={}\nskip_intro={}\nstats={}\nvolume={}\n", self.aspect, self.scale, self.deadzone, self.skip_intro as u8, self.stats as u8, self.volume);
         for (i, a) in ACTIONS.iter().enumerate() {
             t += &format!("kb.{}={}\n", a.0, key_name(self.kb[i]));
             if i < NBTN { t += &format!("pad.{}={}\n", a.0, btn_name(self.pad[i])); }
@@ -140,7 +143,7 @@ impl Menu {
     fn items(&self, st: &Settings, gp: &Gp) -> (String, Vec<(String, String)>) {
         match self.page {
             Page::Main => ("Einstellungen".into(), vec![
-                ("Anzeige und Start".into(), String::new()), ("Tastaturbelegung".into(), String::new()), ("Controllerbelegung".into(), String::new()),
+                ("Anzeige, Ton und Start".into(), String::new()), ("Tastaturbelegung".into(), String::new()), ("Controllerbelegung".into(), String::new()),
                 ("Speicherkarte sichern / wiederherstellen".into(), String::new()),
                 ("Auf Standard zurücksetzen".into(), String::new()), ("Menü schließen".into(), String::new()), ("Spiel beenden".into(), String::new())]),
             Page::Card => {
@@ -154,11 +157,12 @@ impl Menu {
                 v.push(("Zurück".into(), String::new()));
                 ("Speicherkarte".into(), v)
             }
-            Page::Display => ("Anzeige und Start".into(), vec![
+            Page::Display => ("Anzeige, Ton und Start".into(), vec![
                 ("Seitenverhältnis".into(), format!("< {} >", aspect_name(st.aspect))),
                 ("Fenstergröße".into(), format!("< {}x >", st.scale)),
                 ("Intro überspringen".into(), (if st.skip_intro { "< An >" } else { "< Aus >" }).to_string()),
                 ("FPS und Auslastung anzeigen (F2)".into(), (if st.stats { "< An >" } else { "< Aus >" }).to_string()),
+                ("Lautstärke".into(), format!("< {}% >", st.volume)),
                 ("Zurück".into(), String::new())]),
             Page::Keys => {
                 let mut v: Vec<(String, String)> = ACTIONS.iter().enumerate().map(|(i, a)| (a.1.to_string(), if self.capture && i == self.cur { "Taste drücken...".into() } else { key_name(st.kb[i]).into() })).collect();
@@ -205,14 +209,15 @@ impl Menu {
                     (Page::Main, 1) if matches!(nav, Nav::Ok) => { self.page = Page::Keys; self.cur = 0; }
                     (Page::Main, 2) if matches!(nav, Nav::Ok) => { self.page = Page::Pad; self.cur = 0; }
                     (Page::Main, 3) if matches!(nav, Nav::Ok) => { self.page = Page::Card; self.cur = 0; self.msg.clear(); }
-                    (Page::Main, 4) if matches!(nav, Nav::Ok) => { let (a, sc, sk) = (st.aspect, st.scale, st.skip_intro); *st = Settings::default(); st.aspect = a; st.scale = sc; st.skip_intro = sk; st.save(); }
+                    (Page::Main, 4) if matches!(nav, Nav::Ok) => { let (a, sc, sk, vo) = (st.aspect, st.scale, st.skip_intro, st.volume); *st = Settings::default(); st.aspect = a; st.scale = sc; st.skip_intro = sk; st.volume = vo; st.save(); }
                     (Page::Main, 5) if matches!(nav, Nav::Ok) => self.open = false,
                     (Page::Main, 6) if matches!(nav, Nav::Ok) => std::process::exit(0),
                     (Page::Display, 0) => { st.aspect = ((st.aspect as i32 + dir).rem_euclid(3)) as u8; st.save(); rebuild = true; }
                     (Page::Display, 1) => { st.scale = if st.scale == 1 { 2 } else { 1 }; st.save(); rebuild = true; }
                     (Page::Display, 2) => { st.skip_intro = !st.skip_intro; st.save(); }
                     (Page::Display, 3) => { st.stats = !st.stats; st.save(); }
-                    (Page::Display, 4) if matches!(nav, Nav::Ok) => { self.page = Page::Main; self.cur = 0; }
+                    (Page::Display, 4) => { st.volume = (st.volume as i32 + 10 * dir).clamp(0, 100) as u8; st.save(); crate::audio::VOLUME.store(st.volume as u32, std::sync::atomic::Ordering::Relaxed); }
+                    (Page::Display, 5) if matches!(nav, Nav::Ok) => { self.page = Page::Main; self.cur = 0; }
                     (Page::Card, i) if i < 6 && matches!(nav, Nav::Ok) => {
                         let src = std::env::var("GC_MEMCARD").unwrap_or_else(|_| "memcard_A.raw".into());
                         let slot = format!("memcard_slot{}.raw", i % 3 + 1);

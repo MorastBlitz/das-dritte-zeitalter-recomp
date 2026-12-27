@@ -5,9 +5,6 @@
 #include <cstring>
 #include <deque>
 #include <vector>
-#include <thread>
-#include <atomic>
-#include <chrono>
 
 using namespace gcrecomp;
 
@@ -15,6 +12,9 @@ extern "C" void gcs_post_event(uint32_t kind);
 extern "C" uint32_t gcgx_token();
 extern "C" void gcgx_write(uint64_t val, uint32_t size);
 extern "C" uint32_t gcgx_take_irqs();
+extern "C" void gcax_run(uint32_t list, uint8_t* ram, size_t ram_len, const uint8_t* aram, size_t aram_len);
+extern "C" void gcau_dma(uint32_t rate);
+extern "C" void gcau_push(const uint8_t* p, size_t bytes);
 
 bool di_r32(uint32_t, uint32_t*);
 bool di_w32(uint32_t, uint32_t);
@@ -43,29 +43,10 @@ bool g_booted = false;               // Ucode läuft (Boot-ROM-Phase vorbei)
 int g_boot_mails = 0;
 bool g_verbose = getenv("GC_DSP_LOG") != nullptr;
 
-// ---- AI-DMA (Audio-Ausgabe): Zeitgeber löst nach Pufferdauer den DSP_AI-Interrupt aus ----
-std::atomic<uint32_t> g_ai_len{0};        // Bytes pro Puffer (0 = aus)
-std::atomic<uint32_t> g_ai_period_us{0};
-void ai_timer() {
-    using clk = std::chrono::steady_clock;
-    auto next = clk::now();
-    for (;;) {
-        uint32_t us = g_ai_period_us.load();
-        if (!us) { std::this_thread::sleep_for(std::chrono::milliseconds(2)); next = clk::now(); continue; }
-        next += std::chrono::microseconds(us);
-        std::this_thread::sleep_until(next);
-        if (g_ai_period_us.load()) gcs_post_event(9);
-    }
-}
+// ---- AI-DMA (Audio-Ausgabe): Der Taktgeber in gcsched/src/audio.rs löst pro Puffer Ereignis 9 aus ----
 void ai_dma_update(uint32_t aicr, uint16_t lenreg) {
-    uint32_t bytes = (uint32_t)(lenreg & 0x7FFF) * 32;
-    if (!(lenreg & 0x8000) || !bytes || getenv("GC_NOAI")) { g_ai_period_us = 0; return; }
-    uint32_t rate = (aicr & 2) ? 48000 : 32000;
-    g_ai_len = bytes;
-    g_ai_period_us = (uint32_t)((uint64_t)bytes * 1000000 / (4ull * rate));
-    static bool started = false;
-    if (!started) { started = true; std::thread(ai_timer).detach(); }
-    if (g_verbose) fprintf(stderr, "[AI] DMA an: %u Byte, %u Hz, Periode %u us\n", bytes, rate, g_ai_period_us.load());
+    bool on = (lenreg & 0x8000) && (lenreg & 0x7FFF) && !getenv("GC_NOAI");
+    gcau_dma(on ? ((aicr & 0x40) ? 32000 : 48000) : 0);   // AICR Bit 6: DSP-Abtastrate (gesetzt = 32 kHz)
 }
 
 void push_mail(uint32_t m, bool irq = true) {
@@ -88,7 +69,7 @@ void on_cpu_mail(uint32_t m) {
     static bool next_is_list = false;
     if (next_is_list) {
         next_is_list = false;
-        // TODO: Kommandoliste auswerten und Stimmen mischen. Vorerst Stille: Liste gilt als abgearbeitet.
+        if (uint8_t* ram = g_mem.translate(0x80000000u)) gcax_run(m, ram, 24u << 20, g_aram_mem.data(), g_aram_mem.size());
         push_mail(0xDCD10002);          // DSP_YIELD
         return;
     }
@@ -239,6 +220,10 @@ void dsp_install() {
 // Liefert true, solange ein DSP-Interrupt zugestellt werden soll.
 // AI-DMA-Periode abgelaufen (im Gast-Thread aufgerufen): Status setzen, liefert true wenn Interrupt zugestellt werden soll
 bool dsp_ai_tick() {
+    // Die DMA übernimmt jetzt die zuletzt gesetzte Pufferadresse; der Interrupt fordert den übernächsten Puffer an.
+    uint32_t addr = (((uint32_t)g_regs[0x30 / 2] & 0x03FF) << 16) | (g_regs[0x32 / 2] & 0xFFE0);
+    uint32_t bytes = (uint32_t)(g_regs[0x36 / 2] & 0x7FFF) * 32;
+    if ((g_regs[0x36 / 2] & 0x8000) && addr + bytes <= (24u << 20)) gcau_push(g_mem.translate(0x80000000u + addr), bytes);
     g_ctrl |= C_AIDINT;
     return (g_ctrl & C_AIDINTMASK) != 0;
 }

@@ -5,6 +5,8 @@
 //! Gast-Code aus; alle anderen warten. Umschalten geschieht nur explizit (gcs_switch_to).
 //! Zusätzlich: Ereigniswarteschlange (z. B. VBlank) mit 60-Hz-Ticker für Idle/Interrupts.
 
+pub mod ax;
+pub mod audio;
 pub mod gx;
 pub mod ui;
 
