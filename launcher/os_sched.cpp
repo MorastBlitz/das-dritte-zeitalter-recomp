@@ -72,10 +72,12 @@ inline uint32_t clz32(uint32_t v) { return v ? __builtin_clz(v) : 32; }
 void call_guest(PPCContext* c, uint32_t addr) { g_func_table.call(addr, c, &g_mem); }
 
 // ---- Ereignisse -------------------------------------------------------------------------
-void pump_events(PPCContext* ctx) {
+// idle: kein Gast-Thread ist lauffähig (alle schlafen)
+void pump_events(PPCContext* ctx, bool idle = false) {
+    static uint32_t gx_deferred = 0;
     if (g_in_pump) return;
     uint32_t ev = gcs_take_events();
-    if (!ev) return;
+    if (!ev && !(idle && (gx_deferred & (1u << 4)))) return;
     g_in_pump = true;
     PPCContext c = *ctx;
     c.r[1] = (c.r[1] - 0x400u) & ~7u;   // Schutz vor Daten unterhalb von r1 (Red Zone) der unterbrochenen Funktion
@@ -99,10 +101,12 @@ void pump_events(PPCContext* ctx) {
     }
     // Grafik: PE_FINISH (19) und PE_TOKEN (18) werden bis zum nächsten VBlank verzögert: Das Spiel setzt sein
     // 'fertig'-Flag erst NACH dem Schreiben des Befehls zurück und würde einen sofortigen Interrupt verpassen.
-    static uint32_t gx_deferred = 0;
+    // Im Leerlauf gibt es diese Lücke nicht: Wer in GXDrawDone schläft, bekommt PE_FINISH sofort (sonst kostet jedes
+    // GXDrawDone bis zu 16,7 ms; beim Seitenwechsel im Spielmenü sind das 20 bis 50 Stück hintereinander).
     gx_deferred |= ev & ((1u << 4) | (1u << 5) | (1u << 7));
     ev &= ~((1u << 4) | (1u << 5) | (1u << 7));
     if (ev & (1u << 1)) { ev |= gx_deferred; gx_deferred = 0; }
+    else if (idle) { ev |= gx_deferred & (1u << 4); gx_deferred &= ~(1u << 4); }
     for (int k = 4; k <= 7; k++) {
         if (k == 6 || !(ev & (1u << k))) continue;
         uint32_t irq = (k == 4) ? 19 : (k == 5) ? 18 : 17;
@@ -244,7 +248,7 @@ void hle_SelectThread(PPCContext* ctx, Memory* mem) {
         mem->write32(CUR_CTX_PHY, IDLE_CTX & 0x3FFFFFFF);
         g_ie = true;
         while (G(O_BITS) == 0) {
-            pump_events(ctx);
+            pump_events(ctx, true);
             if (G(O_BITS) != 0) break;
             gcs_wait_event(2000);
         }

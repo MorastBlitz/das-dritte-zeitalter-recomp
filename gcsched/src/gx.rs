@@ -153,7 +153,7 @@ impl Gx {
               let u = *UNTIL.get_or_init(|| std::env::var("GC_TURBO_UNTIL").ok().and_then(|v| v.parse().ok()).unwrap_or(u64::MAX));
               let n = self.stats.draws - self.frame_draws0; self.frame_draws0 = self.stats.draws;
               if n >= u && !crate::TURBO_OFF.swap(true, std::sync::atomic::Ordering::Relaxed) { eprintln!("[TURBO] aus"); }
-              if crate::gx_flag("GC_FRAMELOG") { static T: Mutex<Option<std::time::Instant>> = Mutex::new(None); let now = std::time::Instant::now(); if let Some(t) = T.lock().unwrap().replace(now) { eprintln!("[FRAME] {} {:.2} {}", crate::GAME_FRAMES.load(std::sync::atomic::Ordering::Relaxed), now.duration_since(t).as_secs_f64() * 1e3, n); } } }
+              if crate::gx_flag("GC_FRAMELOG") { static T: Mutex<Option<std::time::Instant>> = Mutex::new(None); let now = std::time::Instant::now(); if let Some(t) = T.lock().unwrap().replace(now) { let h = out.iter().fold(0u32, |h, &p| (h.rotate_left(5) ^ p).wrapping_mul(0x9E37_79B9)); eprintln!("[FRAME] {} {:.2} {} {:08x} {:x}", crate::GAME_FRAMES.load(std::sync::atomic::Ordering::Relaxed), now.duration_since(t).as_secs_f64() * 1e3, n, h, crate::PAD.load(std::sync::atomic::Ordering::Relaxed) & 0xFFFF); } } }
             *crate::FRAME.lock().unwrap() = Some(out);
             { self.drop_setups(); for v in self.dyn_tex.values() { v.1.set(0); } raster::DYN_BYTES.store(0, std::sync::atomic::Ordering::Relaxed); }
             return;

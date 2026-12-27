@@ -315,6 +315,7 @@ pub(crate) fn script_pad(n: u64, skip_intro: bool) -> u64 {
         }).collect()).unwrap_or_default());
         for (f, bit) in sc { if n >= *f && n < *f + 6 { b |= *bit; } }
     }
+    if b & 0x40 != 0 { b |= 0xFF << 48; } if b & 0x20 != 0 { b |= 0xFF << 56; }   // Schultertasten auch analog
     if skip_intro && n >= 300 && n < 2400 && n % 40 < 6 { b |= 0x1000; }
     let auto = std::env::var("GC_AUTOA").is_ok();
     if auto && n % 360 >= 200 && n % 360 < 206 { b |= 0x0100; }

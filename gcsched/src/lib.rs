@@ -173,6 +173,20 @@ pub extern "C" fn gcs_start_vblank(hz: u32) {
         .unwrap();
 }
 
+/// Zeitbasis des Gasts in Ticks zu 40,5 MHz (81 Ticks je 2000 ns). Mit GC_TURBO läuft sie entsprechend schneller.
+#[no_mangle]
+pub extern "C" fn gcs_timebase() -> u64 {
+    use std::sync::OnceLock;
+    static T0: OnceLock<(std::time::Instant, u64)> = OnceLock::new();
+    static OFF: OnceLock<u64> = OnceLock::new();   // Zeitpunkt, zu dem der Turbo endete
+    let (t0, turbo) = T0.get_or_init(|| (std::time::Instant::now(), std::env::var("GC_TURBO").ok().and_then(|v| v.parse().ok()).unwrap_or(1).max(1)));
+    let mut ns = t0.elapsed().as_nanos() as u64;
+    if *turbo > 1 {
+        ns = if TURBO_OFF.load(Ordering::Relaxed) { let off = *OFF.get_or_init(|| ns); off * turbo + ns.saturating_sub(off) } else { ns * turbo };
+    }
+    (ns + 1_000_000_000) * 81 / 2000
+}
+
 #[no_mangle]
 pub extern "C" fn gcs_vblank_count() -> u64 {
     VBLANKS.load(Ordering::Relaxed)
@@ -190,8 +204,13 @@ pub extern "C" fn gcs_run_main(f: extern "C" fn()) {
     if std::env::var("GC_HEADLESS").is_ok() {
         // Skript-Eingaben (GC_SCRIPT/GC_AUTOA) laufen hier in Echtzeit (60 Schritte/s); das Intro wird immer übersprungen.
         let t0 = std::time::Instant::now();
+        let tend: Option<u64> = std::env::var("GC_TURBO_FRAME").ok().and_then(|v| v.parse().ok());   // Turbo ab diesem Bild beenden
+        let by_frame = std::env::var("GC_SCRIPT_BYFRAME").is_ok();   // Skript zählt Bilder statt Zeit (wiederholbar, auch mit Turbo)
         while !h.is_finished() {
-            PAD.store(ui::script_pad((t0.elapsed().as_secs_f64() * 60.0) as u64, true) | 0x0000_8080_8080_0000, Ordering::Relaxed);
+            let gf = GAME_FRAMES.load(Ordering::Relaxed);
+            if tend.is_some_and(|e| gf >= e) && !TURBO_OFF.swap(true, Ordering::Relaxed) { eprintln!("[TURBO] aus"); }
+            let step = if by_frame { gf } else { (t0.elapsed().as_secs_f64() * 60.0) as u64 };
+            PAD.store(ui::script_pad(step, true) | 0x0000_8080_8080_0000, Ordering::Relaxed);
             std::thread::sleep(Duration::from_millis(2));
         }
         return;

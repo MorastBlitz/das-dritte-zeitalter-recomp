@@ -263,6 +263,7 @@ impl Gpu {
 
     fn make_pipeline(&mut self, k: &PipeKey) {
         if self.pipelines.contains_key(k) { return; }
+        let t0 = std::time::Instant::now();
         if !self.shaders.contains_key(&k.tev) {
             let src = self.shader_src.get(&k.tev).cloned().unwrap_or_default();
             let m = self.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(src.into()) });
@@ -315,6 +316,7 @@ impl Gpu {
                 targets: &[Some(wgpu::ColorTargetState { format: wgpu::TextureFormat::Rgba8Unorm, blend: blend_state, write_mask: mask })] }),
             multiview: None, cache: None });
         self.pipelines.insert(k.clone(), p);
+        if crate::gx_flag("GC_FRAMELOG") { eprintln!("[PIPE] {} {:.1} ms", self.pipelines.len(), t0.elapsed().as_secs_f64() * 1e3); }
     }
 
     fn make_bind(&mut self, tex: [u32; 8], samp: [u8; 8]) {
