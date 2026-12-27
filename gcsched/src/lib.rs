@@ -207,7 +207,7 @@ pub extern "C" fn gcs_run_main(f: extern "C" fn()) {
         .unwrap();
     // Hauptthread = Fenster (macOS verlangt das). Ohne Fenster (GC_HEADLESS) einfach warten.
     if std::env::var("GC_HEADLESS").is_ok() {
-        if let Some(r) = std::env::var("GC_SCALE").ok().and_then(|v| v.parse().ok()) { RES.store(r, Ordering::Relaxed); }
+        let res: Option<u32> = std::env::var("GC_SCALE").ok().and_then(|v| v.parse().ok());   // mit GC_TURBO_FRAME erst nach dem Zeitraffer
         // Skript-Eingaben (GC_SCRIPT/GC_AUTOA) laufen hier in Echtzeit (60 Schritte/s); das Intro wird immer übersprungen.
         let t0 = std::time::Instant::now();
         let tend: Option<u64> = std::env::var("GC_TURBO_FRAME").ok().and_then(|v| v.parse().ok());   // Turbo ab diesem Bild beenden
@@ -215,6 +215,7 @@ pub extern "C" fn gcs_run_main(f: extern "C" fn()) {
         while !h.is_finished() {
             let gf = GAME_FRAMES.load(Ordering::Relaxed);
             if tend.is_some_and(|e| gf >= e) && !TURBO_OFF.swap(true, Ordering::Relaxed) { eprintln!("[TURBO] aus"); }
+            if let Some(r) = res { if tend.is_none_or(|e| gf >= e) { RES.store(r, Ordering::Relaxed); } }
             let step = if by_frame { gf } else { (t0.elapsed().as_secs_f64() * 60.0) as u64 };
             PAD.store(ui::script_pad(step, true) | 0x0000_8080_8080_0000, Ordering::Relaxed);
             std::thread::sleep(Duration::from_millis(2));
