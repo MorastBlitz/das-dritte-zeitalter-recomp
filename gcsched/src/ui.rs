@@ -402,7 +402,7 @@ impl Stats {
     fn lines(&self, level: u8, s: &Option<Sample>) -> Vec<(&'static str, String)> {
         let mut v = vec![("FPS", format!("{:.0}  ({} ms)", self.game_fps, comma(self.ms)))];
         if let (true, Some(s)) = (level >= 2, s) {
-            v.push(("CPU", format!("{} von {} Kernen", comma(s.cpu), s.cores.len())));
+            v.push(("CPU", format!("{:.0} %", 100.0 * s.cpu / s.cores.len().max(1) as f32)));
             v.push(("GPU", s.gpu.map_or("unbekannt".into(), |g| format!("{g} %"))));
             v.push(("RAM", format!("{} MB von {} GB", s.ram >> 20, s.ram_total >> 30)));
         }
@@ -447,15 +447,18 @@ pub fn window_loop(done: &dyn Fn() -> bool) {
     crate::WINDOWED.store(true, Ordering::Relaxed);
     if std::env::var("GC_NODISPSYNC").is_err() { crate::vsync::start(); }
     let mut win = make_window();
-    let mut out = Presenter::new(&win).expect("Bildausgabe");
+    let mut out = Presenter::new(&win, &st).expect("Bildausgabe");
     out.fit_window(&st);
     let mut fonts = Fonts::load();
     let covers = load_covers();
     let mut c = Canvas::new(1, 1);
     let mut shown = String::new();   // Inhalt der Menüebene beim letzten Zeichnen
-    // GC_UIFRAME=<PPM 640x480>: festes Bild statt des Spielbilds (zum Prüfen der Filter)
-    let test_img = std::env::var("GC_UIFRAME").ok().and_then(|f| std::fs::read(f).ok()).map(|d| d[d.len() - 640 * 480 * 3..].chunks_exact(3).map(|p| (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32).collect::<Vec<u32>>());
-    if let Some(t) = &test_img { out.set_pixels(t, 640, 480); }
+    // GC_UIFRAME=<PPM>: festes Bild statt des Spielbilds (zum Prüfen der Filter)
+    let test_img = std::env::var("GC_UIFRAME").ok().and_then(|f| std::fs::read(f).ok()).map(|d| {
+        let k = (d.len() as f64 / (640.0 * 480.0 * 3.0)).sqrt() as usize; let (w, h) = (640 * k, 480 * k);   // interne Auflösung 1x bis 4x
+        (d[d.len() - w * h * 3..].chunks_exact(3).map(|p| (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32).collect::<Vec<u32>>(), w as u32, h as u32)
+    });
+    if let Some((t, w, h)) = &test_img { out.set_pixels(t, *w, *h); }
     let mut menu = Menu { open: false, page: Page::Main, cur: 0, capture: false, msg: String::new() };
     let mut hint = 360u32;
     if let Ok(v) = std::env::var("GC_MENU") { menu.open = true; menu.page = match v.as_str() { "1" => Page::Display, "2" => Page::Keys, "3" => Page::Pad, "4" => Page::Card, "5" => Page::Cover, _ => Page::Main }; }
@@ -531,7 +534,7 @@ pub fn window_loop(done: &dyn Fn() -> bool) {
         }
         out.draw(&st);
         frames += 1;
-        if frames == shot_at { if let Ok(path) = std::env::var("GC_UISHOT") { out.screenshot(&st, &path); } }
+        if frames == shot_at { if let Ok(dir) = std::env::var("GC_PRESBENCH") { out.bench(&st, &dir); return; } if let Ok(path) = std::env::var("GC_UISHOT") { out.screenshot(&st, &path); } }
         win.update(); if newf { crate::pace_tick(1); }
         if refit { out.fit_window(&st); }
     }

@@ -12,6 +12,12 @@ pub const FILTERS: [&str; 4] = ["Aus (weich)", "Scharfe Pixel", "Röhre, fein", 
 const FMT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
 const RGBA: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
+/// Größe der Vorstufen des Röhrenfilters; die Zeilen sind so hoch wie die Zahl der Bildzeilen
+const BEAM_W: u32 = 1280;
+const HALO: (u32, u32) = (320, 240);
+const LINEAR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+fn lines(filter: u8) -> u32 { if filter == 3 { 240 } else { 480 } }
+
 const SHADER: &str = r#"
 struct U { rect: vec4<f32>, mode: u32, frame: u32, win: vec2<u32>, scan: vec4<f32> };   // win = Fenstergröße in Pixeln, scan.x = Stärke der Bildzeilen 0..1
 @group(0) @binding(0) var<uniform> u: U;
@@ -19,6 +25,8 @@ struct U { rect: vec4<f32>, mode: u32, frame: u32, win: vec2<u32>, scan: vec4<f3
 @group(0) @binding(2) var ovl: texture_2d<f32>;
 @group(0) @binding(3) var smp: sampler;
 @group(0) @binding(4) var bez: texture_2d<f32>;
+@group(0) @binding(5) var beam: texture_2d<f32>;   // Vorstufen des Röhrenfilters, linear: Bildzeilen ...
+@group(0) @binding(6) var halo: texture_2d<f32>;   // ... und Überstrahlen
 const SRC = vec2<f32>(640.0, 480.0);
 
 @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
@@ -41,6 +49,17 @@ fn area(uv: vec2<f32>) -> vec3<f32> {
     return (lin(tap(uv + o)) + lin(tap(uv - o)) + lin(tap(uv + vec2<f32>(o.x, -o.y))) + lin(tap(uv + vec2<f32>(-o.x, o.y)))) * 0.25;
 }
 
+// Vorstufen des Röhrenfilters. Sie hängen nur vom Spielbild ab und werden je Bild einmal klein berechnet statt für jeden Bildschirmpixel.
+@fragment fn pre_beam(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let uv = pos.xy / vec2<f32>(f32(BEAM_W), select(480.0, 240.0, u.mode == 3u)); let dx = vec2<f32>(0.55 / SRC.x, 0.0);
+    return vec4<f32>(area(uv) * 0.5 + area(uv - dx) * 0.25 + area(uv + dx) * 0.25, 1.0);
+}
+@fragment fn pre_halo(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let uv = pos.xy / vec2<f32>(f32(HALO_W), f32(HALO_H)); var g = vec3<f32>(0.0);
+    for (var i = 0; i < 8; i++) { let a = f32(i) * 0.7854; g += lin(tap(uv + vec2<f32>(cos(a), sin(a)) * 4.5 / SRC)); }
+    return vec4<f32>(g / 8.0, 1.0);
+}
+
 // Wölbung des Glases: Bildschirmlage 0..1 -> Lage im Bild, -1..1
 fn warp(uv: vec2<f32>) -> vec2<f32> {
     let c = uv * 2.0 - 1.0;
@@ -55,34 +74,27 @@ fn tube(pos: vec2<f32>) -> f32 {
 
 // Bildröhre: gewölbtes Glas, Zeilen mit helligkeitsabhängiger Strahlbreite, Streifenmaske, leichtes Überstrahlen
 fn crt(uv0: vec2<f32>, px: vec2<f32>, strong: bool) -> vec3<f32> {
+    let edge = clamp(-tube(px), 0.0, 1.0);               // Rand der Röhre weich ausblenden
+    if (edge <= 0.0) { return vec3<f32>(0.0); }
     let lines = select(480.0, 240.0, strong);
     let c = warp(uv0);
     let uv = c * 0.5 + 0.5;
     let y = uv.y * lines; let first = floor(y - 0.5);
     let ppl = u.rect.w / lines;                          // Bildschirmpixel pro Zeile
     let depth = smoothstep(1.4, 3.0, ppl);               // zu kleine Fenster: Zeilen ausblenden statt Moiré
-    let dx = vec2<f32>(0.55 / SRC.x, 0.0);
     var col = vec3<f32>(0.0);
     for (var i = 0; i < 2; i++) {
         let l = first + f32(i);
-        let p = vec2<f32>(uv.x, (l + 0.5) / lines);
-        let s = area(p) * 0.5 + area(p - dx) * 0.25 + area(p + dx) * 0.25;
+        let s = textureSampleLevel(beam, smp, vec2<f32>(uv.x, (l + 0.5) / lines), 0.0).rgb;
         // Strahlbreite in Zeilen: je schmaler, desto dunkler die Lücken; helle Stellen werden etwas breiter
         let w = mix(0.50, 0.15, u.scan.x) + 0.07 * clamp(s, vec3<f32>(0.0), vec3<f32>(1.0));
         let pk = s / (w * 2.5066);                       // Fläche 1: Helligkeit bleibt im Mittel erhalten ...
-        let amp = pk / pow(1.0 + pk * pk * pk * pk, vec3<f32>(0.25));   // ... außer in Spitzlichtern, sonst liefen die Lücken zu
+        let k2 = pk * pk; let amp = pk / sqrt(sqrt(1.0 + k2 * k2));   // ... außer in Spitzlichtern, sonst liefen die Lücken zu
         let d = vec3<f32>((y - 0.5 - l) / w);
         col += amp * exp(-0.5 * d * d);
     }
-    let flat_ = lin(tap(uv));
-    col = mix(flat_, col, depth);
-    // Überstrahlen
-    var glow = vec3<f32>(0.0);
-    for (var i = 0; i < 8; i++) {
-        let a = f32(i) * 0.7854;
-        glow += lin(tap(uv + vec2<f32>(cos(a), sin(a)) * 4.5 / SRC));
-    }
-    col += glow / 8.0 * select(0.05, 0.09, strong);
+    if (depth < 1.0) { col = mix(lin(tap(uv)), col, depth); }
+    col += textureSampleLevel(halo, smp, uv, 0.0).rgb * select(0.05, 0.09, strong);
     // Streifenmaske (Rot/Grün/Blau), Helligkeit im Mittel ausgeglichen
     let tri = max(3.0, round(u.rect.z / 800.0));
     let m = floor(fract(px.x / tri) * 3.0);
@@ -90,8 +102,7 @@ fn crt(uv0: vec2<f32>, px: vec2<f32>, strong: bool) -> vec3<f32> {
     let mask = vec3<f32>(select(lo, 1.0, m == 0.0), select(lo, 1.0, m == 1.0), select(lo, 1.0, m == 2.0)) * 3.0 / (1.0 + 2.0 * lo);
     col *= mask;
     col *= 1.0 - dot(c, c) * select(0.05, 0.10, strong);
-    // Rand der Röhre weich ausblenden
-    col *= clamp(-tube(px), 0.0, 1.0);
+    col *= edge;
     col = select(col, 0.8 + 0.2 * tanh((col - 0.8) / 0.2), col > vec3<f32>(0.8));   // Spitzlichter weich begrenzen
     return pow(max(col, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
 }
@@ -165,14 +176,14 @@ fn layout(w: u32, h: u32, st: &Settings) -> ([f32; 4], bool) {
 
 pub struct Presenter {
     view: *mut c_void, surface: wgpu::Surface<'static>, device: wgpu::Device, queue: wgpu::Queue, cfg: wgpu::SurfaceConfiguration,
-    pipe: wgpu::RenderPipeline, bez_pipe: wgpu::RenderPipeline, bgl: wgpu::BindGroupLayout, ubuf: wgpu::Buffer, samp: wgpu::Sampler,
-    img: Arc<wgpu::Texture>, ovl: wgpu::Texture, bez: wgpu::Texture, bez_key: (u32, u32, u8, bool), bind: wgpu::BindGroup,
+    pipe: wgpu::RenderPipeline, bez_pipe: wgpu::RenderPipeline, beam_pipe: wgpu::RenderPipeline, halo_pipe: wgpu::RenderPipeline, bgl: wgpu::BindGroupLayout, pre_bgl: wgpu::BindGroupLayout, ubuf: wgpu::Buffer, samp: wgpu::Sampler,
+    img: Arc<wgpu::Texture>, ovl: wgpu::Texture, bez: wgpu::Texture, bez_key: (u32, u32, u8, bool), beam: wgpu::Texture, halo: wgpu::Texture, bind: wgpu::BindGroup, pre_bind: wgpu::BindGroup,
     frame: Option<Arc<OutTex>>, shared: Vec<(u64, Arc<wgpu::Texture>)>,
 }
 
 impl Presenter {
     /// `win` muss länger leben als der Presenter.
-    pub fn new(win: &Window) -> Result<Presenter, String> {
+    pub fn new(win: &Window, st: &Settings) -> Result<Presenter, String> {
         let view = match win.window_handle().map_err(|e| e.to_string())?.as_raw() { RawWindowHandle::AppKit(h) => h.ns_view.as_ptr(), _ => return Err("kein AppKit-Fenster".into()) };
         let inst = wgpu::Instance::new(wgpu::InstanceDescriptor { backends: wgpu::Backends::METAL, ..Default::default() });
         let target = unsafe { wgpu::SurfaceTargetUnsafe::from_window(win) }.map_err(|e| e.to_string())?;
@@ -184,12 +195,13 @@ impl Presenter {
         let cfg = wgpu::SurfaceConfiguration { usage: wgpu::TextureUsages::RENDER_ATTACHMENT, format: FMT, width: w, height: h, present_mode: if std::env::var("GC_NOVSYNC").is_ok() { wgpu::PresentMode::Immediate } else { wgpu::PresentMode::AutoVsync },
             desired_maximum_frame_latency: 2, alpha_mode: wgpu::CompositeAlphaMode::Auto, view_formats: vec![] };
         surface.configure(&device, &cfg);
-        let m = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(format!("{SHADER}{}", include_str!("bezel.wgsl")).into()) });
+        let m = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(format!("const BEAM_W = {BEAM_W}; const HALO_W = {}; const HALO_H = {};\n{SHADER}{}", HALO.0, HALO.1, include_str!("bezel.wgsl")).into()) });
         let tex = |b| wgpu::BindGroupLayoutEntry { binding: b, visibility: wgpu::ShaderStages::FRAGMENT, count: None,
             ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false } };
         let uni = wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::FRAGMENT, count: None, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None } };
-        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &[uni, tex(1), tex(2),
-            wgpu::BindGroupLayoutEntry { binding: 3, visibility: wgpu::ShaderStages::FRAGMENT, count: None, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering) }, tex(4)] });
+        let sam = wgpu::BindGroupLayoutEntry { binding: 3, visibility: wgpu::ShaderStages::FRAGMENT, count: None, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering) };
+        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &[uni, tex(1), tex(2), sam, tex(4), tex(5), tex(6)] });
+        let pre_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &[uni, tex(1), sam] });
         let bez_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &[uni] });
         let mk = |l: &wgpu::BindGroupLayout, fs, f: wgpu::TextureFormat| {
             let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[l], push_constant_ranges: &[] });
@@ -199,14 +211,19 @@ impl Presenter {
                 fragment: Some(wgpu::FragmentState { module: &m, entry_point: fs, compilation_options: Default::default(), targets: &[Some(f.into())] }), multiview: None, cache: None })
         };
         let (pipe, bez_pipe) = (mk(&bgl, "fs", FMT), mk(&bez_bgl, "bezel", RGBA));
+        let (beam_pipe, halo_pipe) = (mk(&pre_bgl, "pre_beam", LINEAR), mk(&pre_bgl, "pre_halo", LINEAR));
         let ubuf = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 48, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let samp = device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
         let img = Arc::new(texture(&device, 640, 480, RGBA)); let ovl = texture(&device, w, h, RGBA); let bez = texture(&device, 1, 1, RGBA);
-        let bind = bind(&device, &bgl, &ubuf, &img, &ovl, &samp, &bez);
-        Ok(Presenter { view, surface, device, queue, cfg, pipe, bez_pipe, bgl, ubuf, samp, img, ovl, bez, bez_key: (0, 0, 0, false), bind, frame: None, shared: Vec::new() })
+        let (beam, halo) = (texture(&device, BEAM_W, lines(st.filter), LINEAR), texture(&device, HALO.0, HALO.1, LINEAR));
+        let bind = bind(&device, &bgl, &ubuf, &samp, &[(1, &img), (2, &ovl), (4, &bez), (5, &beam), (6, &halo)]); let pre_bind = self::bind(&device, &pre_bgl, &ubuf, &samp, &[(1, &img)]);
+        Ok(Presenter { view, surface, device, queue, cfg, pipe, bez_pipe, beam_pipe, halo_pipe, bgl, pre_bgl, ubuf, samp, img, ovl, bez, bez_key: (0, 0, 0, false), beam, halo, bind, pre_bind, frame: None, shared: Vec::new() })
     }
 
-    fn rebind(&mut self) { self.bind = bind(&self.device, &self.bgl, &self.ubuf, &self.img, &self.ovl, &self.samp, &self.bez); }
+    fn rebind(&mut self) {
+        self.bind = bind(&self.device, &self.bgl, &self.ubuf, &self.samp, &[(1, &self.img), (2, &self.ovl), (4, &self.bez), (5, &self.beam), (6, &self.halo)]);
+        self.pre_bind = bind(&self.device, &self.pre_bgl, &self.ubuf, &self.samp, &[(1, &self.img)]);
+    }
 
     /// Fenster auf die eingestellte Größe bringen. Im Vollbild bleibt alles, wie es ist.
     pub fn fit_window(&self, st: &Settings) {
@@ -280,7 +297,7 @@ impl Presenter {
             Err(_) => return,   // verdecktes Fenster o. Ä.: dieses Bild auslassen
         };
         let mut e = self.device.create_command_encoder(&Default::default());
-        self.pass(&mut e, &t.texture);
+        self.pass(&mut e, &t.texture, st);
         self.queue.submit([e.finish()]);
         t.present();
     }
@@ -294,27 +311,39 @@ impl Presenter {
         for (i, v) in [st.filter as u32, frame as u32, w, h].iter().enumerate() { b[16 + 4 * i..20 + 4 * i].copy_from_slice(&v.to_le_bytes()); }
         b[32..36].copy_from_slice(&(st.scan as f32 / 100.0).to_le_bytes());
         self.queue.write_buffer(&self.ubuf, 0, &b);
+        if st.filter >= 2 && self.beam.height() != lines(st.filter) { self.beam = texture(&self.device, BEAM_W, lines(st.filter), LINEAR); self.rebind(); }
         let key = (w, h, st.filter, true);
         if !frame || self.bez_key == key { return; }
         self.bez_key = key;
         self.bez = texture(&self.device, w, h, RGBA);
         let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &self.bez_pipe.get_bind_group_layout(0), entries: &[wgpu::BindGroupEntry { binding: 0, resource: self.ubuf.as_entire_binding() }] });
-        let v = self.bez.create_view(&Default::default());
         let mut e = self.device.create_command_encoder(&Default::default());
-        {
-            let mut p = e.begin_render_pass(&wgpu::RenderPassDescriptor { label: None, color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &v, resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })], ..Default::default() });
-            p.set_pipeline(&self.bez_pipe); p.set_bind_group(0, &bg, &[]); p.draw(0..3, 0..1);
-        }
+        fill(&mut e, &self.bez, &self.bez_pipe, &bg);
         self.queue.submit([e.finish()]);
         self.rebind();
     }
 
-    fn pass(&self, e: &mut wgpu::CommandEncoder, t: &wgpu::Texture) {
-        let v = t.create_view(&Default::default());
-        let mut p = e.begin_render_pass(&wgpu::RenderPassDescriptor { label: None, color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &v, resolve_target: None,
-            ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })], ..Default::default() });
-        p.set_pipeline(&self.pipe); p.set_bind_group(0, &self.bind, &[]); p.draw(0..3, 0..1);
+    fn pass(&self, e: &mut wgpu::CommandEncoder, t: &wgpu::Texture, st: &Settings) {
+        if st.filter >= 2 { fill(e, &self.beam, &self.beam_pipe, &self.pre_bind); fill(e, &self.halo, &self.halo_pipe, &self.pre_bind); }
+        fill(e, t, &self.pipe, &self.bind);
+    }
+
+    /// GPU-Zeit je Bild und Filter unabhängig vom Bildschirmtakt messen und jedes Ergebnis als PPM ablegen (Testhilfe)
+    pub fn bench(&mut self, st: &Settings, dir: &str) {
+        let t = texture(&self.device, self.cfg.width, self.cfg.height, FMT);
+        for filter in 0..FILTERS.len() as u8 {
+            let st = Settings { filter, ..st.clone() };
+            let mut run = |n: u32| {
+                let t0 = std::time::Instant::now();
+                for _ in 0..n { self.prepare(&st); let mut e = self.device.create_command_encoder(&Default::default()); self.pass(&mut e, &t, &st); self.queue.submit([e.finish()]); }
+                self.device.poll(wgpu::Maintain::Wait);
+                t0.elapsed().as_secs_f64() * 1000.0 / n as f64
+            };
+            run(60);   // GPU auf vollen Takt bringen
+            let mut v: Vec<f64> = (0..5).map(|_| run(60)).collect(); v.sort_by(f64::total_cmp);
+            eprintln!("[PRESBENCH] {}x{} {:<16} {:.2} ms/Bild ({:.2}-{:.2})", self.cfg.width, self.cfg.height, FILTERS[filter as usize], v[2], v[0], v[4]);
+            self.screenshot(&st, &format!("{dir}/f{filter}.ppm"));
+        }
     }
 
     /// Das Fensterbild als PPM speichern (Testhilfe)
@@ -324,7 +353,7 @@ impl Presenter {
         let t = texture(&self.device, w, h, FMT);
         let b = self.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (bpr * h) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
         let mut e = self.device.create_command_encoder(&Default::default());
-        self.pass(&mut e, &t);
+        self.pass(&mut e, &t, st);
         e.copy_texture_to_buffer(t.as_image_copy(), wgpu::ImageCopyBuffer { buffer: &b, layout: wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(bpr), rows_per_image: None } }, t.size());
         self.queue.submit([e.finish()]);
         b.slice(..).map_async(wgpu::MapMode::Read, |_| {}); self.device.poll(wgpu::Maintain::Wait);
@@ -343,10 +372,16 @@ fn upload(q: &wgpu::Queue, t: &wgpu::Texture, w: u32, h: u32, px: &[u8]) {
     assert_eq!(px.len(), (w * h * 4) as usize);
     q.write_texture(t.as_image_copy(), px, wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: None }, t.size());
 }
-fn bind(d: &wgpu::Device, l: &wgpu::BindGroupLayout, u: &wgpu::Buffer, img: &wgpu::Texture, ovl: &wgpu::Texture, s: &wgpu::Sampler, bez: &wgpu::Texture) -> wgpu::BindGroup {
-    let (a, b, c) = (img.create_view(&Default::default()), ovl.create_view(&Default::default()), bez.create_view(&Default::default()));
-    d.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: l, entries: &[
-        wgpu::BindGroupEntry { binding: 0, resource: u.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&a) },
-        wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&b) }, wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(s) },
-        wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&c) }] })
+/// Eine Textur mit einem Durchgang vollständig füllen
+fn fill(e: &mut wgpu::CommandEncoder, t: &wgpu::Texture, pipe: &wgpu::RenderPipeline, bind: &wgpu::BindGroup) {
+    let v = t.create_view(&Default::default());
+    let mut p = e.begin_render_pass(&wgpu::RenderPassDescriptor { label: None, color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &v, resolve_target: None,
+        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })], ..Default::default() });
+    p.set_pipeline(pipe); p.set_bind_group(0, bind, &[]); p.draw(0..3, 0..1);
+}
+fn bind(d: &wgpu::Device, l: &wgpu::BindGroupLayout, u: &wgpu::Buffer, s: &wgpu::Sampler, tex: &[(u32, &wgpu::Texture)]) -> wgpu::BindGroup {
+    let v: Vec<_> = tex.iter().map(|(b, t)| (*b, t.create_view(&Default::default()))).collect();
+    let mut e = vec![wgpu::BindGroupEntry { binding: 0, resource: u.as_entire_binding() }, wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(s) }];
+    e.extend(v.iter().map(|(b, v)| wgpu::BindGroupEntry { binding: *b, resource: wgpu::BindingResource::TextureView(v) }));
+    d.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: l, entries: &e })
 }
