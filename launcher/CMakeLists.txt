@@ -5,9 +5,10 @@ set(GCRECOMP_BUILD_EXAMPLE OFF CACHE BOOL "" FORCE)
 add_subdirectory(../tools/gcrecomp gcrecomp EXCLUDE_FROM_ALL)
 file(GLOB RECOMP_SRC ${CMAKE_SOURCE_DIR}/../recompiled/*.cpp)
 set(GCSCHED_LIB ${CMAKE_SOURCE_DIR}/../gcsched/target/release/libgcsched.a)
+file(GLOB_RECURSE GCSCHED_SRC CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/../gcsched/src/*.rs)
 add_custom_command(OUTPUT ${GCSCHED_LIB}
   COMMAND cargo build --release --manifest-path ${CMAKE_SOURCE_DIR}/../gcsched/Cargo.toml
-  DEPENDS ${CMAKE_SOURCE_DIR}/../gcsched/src/lib.rs ${CMAKE_SOURCE_DIR}/../gcsched/src/gx.rs ${CMAKE_SOURCE_DIR}/../gcsched/src/gx/raster.rs ${CMAKE_SOURCE_DIR}/../gcsched/src/ui.rs ${CMAKE_SOURCE_DIR}/../gcsched/src/gx/gpu.rs)
+  DEPENDS ${GCSCHED_SRC} ${CMAKE_SOURCE_DIR}/../gcsched/Cargo.toml)
 add_custom_target(gcsched_build DEPENDS ${GCSCHED_LIB})
 add_executable(third_age main.cpp os_sched.cpp dsp_hle.cpp di_hle.cpp si_hle.cpp exi_hle.cpp ${RECOMP_SRC})
 add_dependencies(third_age gcsched_build)

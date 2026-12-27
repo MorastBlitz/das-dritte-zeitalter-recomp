@@ -295,9 +295,8 @@ fn compose(src: &[u32], out: &mut Vec<u32>, ow: usize, oh: usize) {
     }
 }
 
-fn compute_pad(win: &Window, st: &Settings, gilrs: &Option<Gilrs>) -> u64 {
-    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let n = N.fetch_add(1, Ordering::Relaxed);
+/// Tasten aus GC_SCRIPT, GC_AUTOA und "Intro überspringen" für Eingabeschritt `n` (60 pro Sekunde).
+pub(crate) fn script_pad(n: u64, skip_intro: bool) -> u64 {
     let mut b: u64 = 0;
     // Skripteingabe: GC_SCRIPT="Frame:Taste,..." (Tasten: a b x y start up down left right z l r), 6 Frames gedrückt
     {
@@ -311,11 +310,18 @@ fn compute_pad(win: &Window, st: &Settings, gilrs: &Option<Gilrs>) -> u64 {
         }).collect()).unwrap_or_default());
         for (f, bit) in sc { if n >= *f && n < *f + 6 { b |= *bit; } }
     }
-    if st.skip_intro && n >= 300 && n < 2400 && n % 40 < 6 { b |= 0x1000; }
+    if skip_intro && n >= 300 && n < 2400 && n % 40 < 6 { b |= 0x1000; }
     let auto = std::env::var("GC_AUTOA").is_ok();
     if auto && n % 360 >= 200 && n % 360 < 206 { b |= 0x0100; }
     if auto && n % 360 >= 300 && n % 360 < 306 && n > 800 { b |= 0x1000; }
     if auto && n % 720 >= 60 && n % 720 < 66 { b |= 0x0004; }
+    b
+}
+
+fn compute_pad(win: &Window, st: &Settings, gilrs: &Option<Gilrs>) -> u64 {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    let mut b = script_pad(n, st.skip_intro);
     let k = |i: usize| win.is_key_down(st.kb[i]);
     for i in 0..NBTN { if k(i) { b |= ACTIONS[i].2; } }
     let ax = |neg: bool, pos: bool| -> i32 { if neg { -100 } else if pos { 100 } else { 0 } };

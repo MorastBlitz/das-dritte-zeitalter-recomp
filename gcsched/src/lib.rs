@@ -151,7 +151,9 @@ pub extern "C" fn gcs_start_vblank(hz: u32) {
     std::thread::Builder::new()
         .name("vblank".into())
         .spawn(move || {
-            let period = Duration::from_micros(1_000_000 / hz.max(1) as u64);
+            // GC_TURBO=n: n-facher Takt, um in Testläufen schneller zu einer Szene zu kommen
+            let turbo: u64 = std::env::var("GC_TURBO").ok().and_then(|v| v.parse().ok()).unwrap_or(1).max(1);
+            let period = Duration::from_micros(1_000_000 / (hz.max(1) as u64 * turbo));
             let mut next = std::time::Instant::now() + period;
             loop {
                 let now = std::time::Instant::now();
@@ -159,7 +161,7 @@ pub extern "C" fn gcs_start_vblank(hz: u32) {
                     std::thread::sleep(next - now - Duration::from_micros(1500));
                 }
                 while std::time::Instant::now() < next { std::hint::spin_loop(); }
-                next += period;
+                next = (next + period).max(std::time::Instant::now() - period);
                 VBLANKS.fetch_add(1, Ordering::Relaxed);
                 gcs_post_event(EV_VBLANK);
             }
@@ -181,7 +183,15 @@ pub extern "C" fn gcs_run_main(f: extern "C" fn()) {
         .spawn(move || f())
         .unwrap();
     // Hauptthread = Fenster (macOS verlangt das). Ohne Fenster (GC_HEADLESS) einfach warten.
-    if std::env::var("GC_HEADLESS").is_ok() { h.join().ok(); return; }
+    if std::env::var("GC_HEADLESS").is_ok() {
+        // Skript-Eingaben (GC_SCRIPT/GC_AUTOA) laufen hier in Echtzeit (60 Schritte/s); das Intro wird immer übersprungen.
+        let t0 = std::time::Instant::now();
+        while !h.is_finished() {
+            PAD.store(ui::script_pad((t0.elapsed().as_secs_f64() * 60.0) as u64, true) | 0x0000_8080_8080_0000, Ordering::Relaxed);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        return;
+    }
     ui::window_loop(&|| h.is_finished());
     std::process::exit(0);
 }

@@ -8,6 +8,7 @@
 use std::sync::Mutex;
 
 mod raster;
+pub mod capture;
 pub mod gpu;
 pub use raster::{Efb, EFB_H, EFB_W};
 
@@ -52,6 +53,7 @@ pub struct Gx {
     tex_last: gpu::HashMap<u32, (u64, u64, u64)>,   // Hash, Frame der letzten Aenderung, Frame der vorletzten
     dyn_tex: gpu::HashMap<u32, (usize, std::cell::Cell<u32>)>,   // Groesse, Exakt-Pruefungen in diesem Frame
     creg: [[f32; 4]; 4],
+    cap: capture::Capture,
 }
 
 unsafe impl Send for Gx {}
@@ -86,6 +88,7 @@ impl Gx {
             tluts: gpu::HashMap::default(),
             tex_last: gpu::HashMap::default(),
             dyn_tex: gpu::HashMap::default(),
+            cap: capture::Capture::default(),
         }
     }
 
@@ -344,6 +347,7 @@ impl Gx {
             };
             if d.len() - p < need { return p; }
             let c = &d[p..p + need];
+            if self.depth == 0 && self.cap.active { self.cap.stream.extend_from_slice(c); }
             self.stats.commands += 1;
             self.hist.push_back((op, need, if op == 0x61 || op == 0x08 { u32::from_be_bytes([d[p + need - 4], d[p + need - 3], d[p + need - 2], d[p + need - 1]]) as u64 } else { 0 }));
             if self.hist.len() > 24 { self.hist.pop_front(); }
@@ -422,7 +426,7 @@ impl Gx {
                             self.flush_raster();
                             self.stats.efb_copies += 1;
                             let cmd = v & 0x00FF_FFFF;
-                            if cmd & 0x4000 != 0 { if crate::gx_flag("GC_PRESLOG") { eprintln!("[PRES] src={:06X} size={:06X} dst={:06X} stride={:06X} scale={:06X} cmd={:06X} vp={:?}", self.bp[0x49], self.bp[0x4A], self.bp[0x4B], self.bp[0x4D], self.bp[0x4E], cmd, (0..6).map(|i| f32::from_bits(self.xf[0x101A+i])).collect::<Vec<_>>()); } self.present_efb(); } else { self.copy_to_texture(cmd); }
+                            if cmd & 0x4000 != 0 { if crate::gx_flag("GC_PRESLOG") { eprintln!("[PRES] src={:06X} size={:06X} dst={:06X} stride={:06X} scale={:06X} cmd={:06X} vp={:?}", self.bp[0x49], self.bp[0x4A], self.bp[0x4B], self.bp[0x4D], self.bp[0x4E], cmd, (0..6).map(|i| f32::from_bits(self.xf[0x101A+i])).collect::<Vec<_>>()); } self.present_efb(); if capture::enabled() { self.capture_frame_end(); } } else { self.copy_to_texture(cmd); }
                             if cmd & 0x800 != 0 {
                                 let ar = self.bp[0x4F]; let gb = self.bp[0x50];
                                 let c = [((ar & 0xFF) as f32) / 255.0, (((gb >> 8) & 0xFF) as f32) / 255.0, ((gb & 0xFF) as f32) / 255.0, (((ar >> 8) & 0xFF) as f32) / 255.0];
