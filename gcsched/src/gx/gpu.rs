@@ -109,7 +109,13 @@ struct O { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
 }
 @fragment fn fs(i: O) -> @location(0) vec4<f32> {
   let px = vec2<f32>(p.r.x + i.uv.x * p.r.z, p.r.y + i.uv.y * p.r.w);
-  var c = textureSampleLevel(src, smp, px / vec2<f32>(640.0, 528.0), 0.0);
+  // p.o = Schrittweite zwischen den Abtastpunkten (EFB-Pixel) und ihre Anzahl je Richtung
+  let n = max(i32(p.o.z), 1); var c = vec4<f32>(0.0);
+  for (var y = 0; y < n; y++) { for (var x = 0; x < n; x++) {
+    let d = (vec2<f32>(f32(x), f32(y)) - f32(n - 1) * 0.5) * p.o.xy;
+    c += textureSampleLevel(src, smp, (px + d) / vec2<f32>(640.0, 528.0), 0.0);
+  } }
+  c /= f32(n * n);
   let f = u32(p.m.x);
   let lum = clamp((66.0 * c.r + 129.0 * c.g + 25.0 * c.b) * 255.0 / 256.0 / 255.0 + 16.0 / 255.0, 0.0, 1.0);
   if (f == 1u || f == 0u) { c = vec4<f32>(lum, lum, lum, lum); }
@@ -387,10 +393,16 @@ impl Gpu {
     /// EFB-Ausschnitt in eine GPU-Textur (GXCopyTex). `sig` = Signatur des Ziel-RAMs. Liefert true, wenn die Textur neu ist.
     pub fn copy_to_texture(&mut self, rect: [u32; 4], dst: (u32, u32), fmt: u32, addr: u32, sig: u64) -> bool {
         self.flush();
+        // Verkleinerte und kleine Kopien sind Stufen von Weichzeichnern (Leuchten): Das Spiel tastet sie im Abstand von
+        // Originalpixeln ab, also müssen sie Originalgröße haben. Nur große 1:1-Kopien behalten die interne Auflösung.
+        let s = if rect[2] == dst.0 && dst.0 >= 256 { self.scale } else { 1 };
+        // Mittelung über die Quellpixel: jeder Abtastpunkt erfasst bilinear 2x2, bei ungeradem Verhältnis genau einen
+        let r = self.scale * rect[2].div_ceil(dst.0) / s; let n = if r % 2 == 1 { r } else { r / 2 };
+        let step = [rect[2] as f32 / dst.0 as f32 / n as f32, rect[3] as f32 / dst.1 as f32 / n as f32];
         // Gleiche Adresse und Groesse: dieselbe GPU-Textur (und Id, damit Bind-Groups gueltig bleiben) neu beschreiben
-        let reuse = self.copies.iter().find(|c| c.addr == addr && c.w == dst.0 && c.h == dst.1 && self.textures.get(&c.id).is_some_and(|t| t.w == dst.0 * self.scale)).map(|c| c.id);
-        let id = match reuse { Some(i) => { if let Some(e) = self.textures.get_mut(&i) { e.last_use = self.frame; } i } None => self.new_texture(dst.0 * self.scale, dst.1 * self.scale, None, true) };
-        let ubuf = [rect[0] as f32, rect[1] as f32, rect[2] as f32, rect[3] as f32, 0.0, 0.0, 0.0, 0.0, fmt as f32, 0.0, 0.0, 0.0];
+        let reuse = self.copies.iter().find(|c| c.addr == addr && c.w == dst.0 && c.h == dst.1 && self.textures.get(&c.id).is_some_and(|t| t.w == dst.0 * s)).map(|c| c.id);
+        let id = match reuse { Some(i) => { if let Some(e) = self.textures.get_mut(&i) { e.last_use = self.frame; } i } None => self.new_texture(dst.0 * s, dst.1 * s, None, true) };
+        let ubuf = [rect[0] as f32, rect[1] as f32, rect[2] as f32, rect[3] as f32, step[0], step[1], n as f32, 0.0, fmt as f32, 0.0, 0.0, 0.0];
         self.queue.write_buffer(&self.copy_ub, 0, bytes_of(&ubuf));   // write_buffer wirkt vor dem naechsten submit: Wiederverwendung ist reihenfolgesicher
         if !self.copy_pipes.contains_key(&0) {
             let m = self.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(FULL_WGSL.into()) });

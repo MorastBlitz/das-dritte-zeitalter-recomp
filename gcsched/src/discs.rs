@@ -1,7 +1,7 @@
-//! Wo liegen die beiden Disc-Images? Die Pfade stehen in `discs.ini`. Fehlt dort ein Eintrag oder die Datei selbst,
+//! Wo liegen die beiden Disc-Images? Die Pfade stehen in `~/Library/Application Support/The Third Age/discs.ini`. Fehlt dort ein Eintrag oder die Datei selbst,
 //! fragt ein Dateidialog danach. Welche Disc eine Datei enthält, wird aus ihrem Kopf gelesen, nicht aus dem Namen.
 
-use std::ffi::{c_char, CStr};
+use std::ffi::c_char;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -19,6 +19,15 @@ pub fn identify(p: &Path) -> Result<usize, String> {
     if &h[..6] != GAME { return Err(format!("„{name}“ ist ein anderes Spiel oder eine andere Sprachfassung ({}). Benötigt wird die deutsche Fassung (G3AD69).", String::from_utf8_lossy(&h[..6]))); }
     if h[6] > 1 { return Err(format!("„{name}“ hat eine unbekannte Disc-Nummer ({}).", h[6] + 1)); }
     Ok(h[6] as usize)
+}
+
+/// Ort der ini. Eine ältere Datei im Arbeitsordner zieht einmalig um.
+fn default_ini(home: &Path, work: &Path) -> PathBuf {
+    let dir = home.join("Library/Application Support/The Third Age");
+    if let Err(e) = std::fs::create_dir_all(&dir) { eprintln!("[DISC] {}: {e}", dir.display()); }
+    let (new, old) = (dir.join("discs.ini"), work.join("discs.ini"));
+    if !new.exists() && old.exists() && std::fs::copy(&old, &new).is_ok() { let _ = std::fs::remove_file(&old); }
+    new
 }
 
 type Discs = [Option<PathBuf>; 2];
@@ -68,8 +77,9 @@ fn locate(ini: &Path) -> Discs {
 
 /// Schreibt die Pfade beider Discs (leer = nicht vorhanden). Liefert 0, wenn Disc 1 fehlt. Muss auf dem Hauptthread laufen.
 #[no_mangle]
-pub unsafe extern "C" fn gcdisc_locate(ini: *const c_char, d1: *mut c_char, d2: *mut c_char, cap: usize) -> i32 {
-    let ini = PathBuf::from(CStr::from_ptr(ini).to_string_lossy().to_string());
+pub unsafe extern "C" fn gcdisc_locate(d1: *mut c_char, d2: *mut c_char, cap: usize) -> i32 {
+    let ini = std::env::var_os("GC_DISCS").map(PathBuf::from)   // Testhilfe
+        .unwrap_or_else(|| default_ini(Path::new(&std::env::var_os("HOME").unwrap_or_default()), Path::new(".")));
     let d = locate(&ini);
     for (p, out) in d.iter().zip([d1, d2]) {
         let s = p.as_ref().map(|p| p.display().to_string()).unwrap_or_default(); let n = s.len().min(cap - 1);
@@ -111,6 +121,16 @@ mod tests {
         assert!(prompt(&[None, None], "").contains("Disc 1 und Disc 2"));
         assert!(prompt(&[None, x()], "").starts_with("Bitte Disc 1 von"));
         assert!(prompt(&[x(), None], "Fehler.").starts_with("Fehler.\nBitte Disc 2 von"));
+    }
+    #[test]
+    fn old_ini_moves_to_user_directory() {
+        let t = dir("home"); let (home, work) = (t.join("home"), t.join("work")); std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(work.join("discs.ini"), "disc1=/a.iso\n").unwrap();
+        let ini = default_ini(&home, &work);
+        assert_eq!(std::fs::read_to_string(&ini).unwrap(), "disc1=/a.iso\n"); assert!(!work.join("discs.ini").exists());
+        std::fs::write(work.join("discs.ini"), "alt").unwrap();   // eine vorhandene neue Datei wird nicht überschrieben
+        assert_eq!(default_ini(&home, &work), ini); assert_eq!(std::fs::read_to_string(&ini).unwrap(), "disc1=/a.iso\n");
+        std::fs::remove_dir_all(t).unwrap();
     }
     #[test]
     fn wrong_files_are_rejected() {

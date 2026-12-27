@@ -13,7 +13,7 @@ const FMT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
 const RGBA: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 const SHADER: &str = r#"
-struct U { rect: vec4<f32>, mode: u32, frame: u32, win: vec2<u32> };   // win = Fenstergröße in Pixeln
+struct U { rect: vec4<f32>, mode: u32, frame: u32, win: vec2<u32>, scan: vec4<f32> };   // win = Fenstergröße in Pixeln, scan.x = Stärke der Bildzeilen 0..1
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var img: texture_2d<f32>;
 @group(0) @binding(2) var ovl: texture_2d<f32>;
@@ -67,9 +67,12 @@ fn crt(uv0: vec2<f32>, px: vec2<f32>, strong: bool) -> vec3<f32> {
         let l = first + f32(i);
         let p = vec2<f32>(uv.x, (l + 0.5) / lines);
         let s = area(p) * 0.5 + area(p - dx) * 0.25 + area(p + dx) * 0.25;
-        let w = 0.30 + 0.16 * sqrt(clamp(s, vec3<f32>(0.0), vec3<f32>(1.0)));   // helle Stellen: breiterer Strahl
+        // Strahlbreite in Zeilen: je schmaler, desto dunkler die Lücken; helle Stellen werden etwas breiter
+        let w = mix(0.50, 0.15, u.scan.x) + 0.07 * clamp(s, vec3<f32>(0.0), vec3<f32>(1.0));
+        let pk = s / (w * 2.5066);                       // Fläche 1: Helligkeit bleibt im Mittel erhalten ...
+        let amp = pk / pow(1.0 + pk * pk * pk * pk, vec3<f32>(0.25));   // ... außer in Spitzlichtern, sonst liefen die Lücken zu
         let d = vec3<f32>((y - 0.5 - l) / w);
-        col += s * exp(-0.5 * d * d) / (w * 2.5066);   // Fläche 1: Helligkeit bleibt im Mittel erhalten
+        col += amp * exp(-0.5 * d * d);
     }
     let flat_ = lin(tap(uv));
     col = mix(flat_, col, depth);
@@ -196,7 +199,7 @@ impl Presenter {
                 fragment: Some(wgpu::FragmentState { module: &m, entry_point: fs, compilation_options: Default::default(), targets: &[Some(f.into())] }), multiview: None, cache: None })
         };
         let (pipe, bez_pipe) = (mk(&bgl, "fs", FMT), mk(&bez_bgl, "bezel", RGBA));
-        let ubuf = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 32, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let ubuf = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 48, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let samp = device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
         let img = Arc::new(texture(&device, 640, 480, RGBA)); let ovl = texture(&device, w, h, RGBA); let bez = texture(&device, 1, 1, RGBA);
         let bind = bind(&device, &bgl, &ubuf, &img, &ovl, &samp, &bez);
@@ -259,8 +262,15 @@ impl Presenter {
         upload(&self.queue, &t, w, h, &b);
         self.img = Arc::new(t); self.frame = None; self.rebind();
     }
-    /// Menüebene in Fenstergröße, RGBA mit eingerechneter Deckkraft
-    pub fn set_overlay(&self, px: &[u8]) { upload(&self.queue, &self.ovl, self.cfg.width, self.cfg.height, px); }
+    /// Menüebene in Fenstergröße, RGBA mit eingerechneter Deckkraft. Hochgeladen wird nur der Bereich `r` (x0, y0, x1, y1).
+    pub fn set_overlay(&self, px: &[u8], r: [usize; 4]) {
+        let (w, h) = (self.cfg.width as usize, self.cfg.height as usize);
+        assert_eq!(px.len(), w * h * 4);
+        if r[0] >= r[2] || r[1] >= r[3] { return; }
+        let at = wgpu::ImageCopyTexture { texture: &self.ovl, mip_level: 0, origin: wgpu::Origin3d { x: r[0] as u32, y: r[1] as u32, z: 0 }, aspect: wgpu::TextureAspect::All };
+        self.queue.write_texture(at, &px[(r[1] * w + r[0]) * 4..], wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(w as u32 * 4), rows_per_image: None },
+            wgpu::Extent3d { width: (r[2] - r[0]) as u32, height: (r[3] - r[1]) as u32, depth_or_array_layers: 1 });
+    }
 
     pub fn draw(&mut self, st: &Settings) {
         self.prepare(st);
@@ -279,9 +289,10 @@ impl Presenter {
     fn prepare(&mut self, st: &Settings) {
         let (w, h) = (self.cfg.width, self.cfg.height);
         let (r, frame) = layout(w, h, st);
-        let mut b = [0u8; 32];
+        let mut b = [0u8; 48];
         for (i, v) in r.iter().enumerate() { b[4 * i..4 * i + 4].copy_from_slice(&v.to_le_bytes()); }
         for (i, v) in [st.filter as u32, frame as u32, w, h].iter().enumerate() { b[16 + 4 * i..20 + 4 * i].copy_from_slice(&v.to_le_bytes()); }
+        b[32..36].copy_from_slice(&(st.scan as f32 / 100.0).to_le_bytes());
         self.queue.write_buffer(&self.ubuf, 0, &b);
         let key = (w, h, st.filter, true);
         if !frame || self.bez_key == key { return; }

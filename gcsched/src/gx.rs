@@ -196,6 +196,7 @@ impl Gx {
             let (w, h) = if half { (sw / 2, sh / 2) } else { (sw, sh) };
             if w == 0 || h == 0 { return; }
             let dst = (self.bp[0x4B] & 0xFF_FFFF) << 5;
+            if crate::gx_flag("GC_COPYLOG") { eprintln!("[COPY] f={} {sx},{sy} {sw}x{sh} -> {w}x{h} fmt {fmt} @{dst:X}", crate::GAME_FRAMES.load(std::sync::atomic::Ordering::Relaxed)); }
             let sig = self.ram_sig(dst, (((w + 7) & !7) * ((h + 7) & !7) * 4) as usize);
             // Neue GPU-Textur: gecachte Setups könnten noch auf den RAM-Inhalt zeigen
             if self.gpu.as_mut().unwrap().copy_to_texture([sx, sy, sw, sh], (w, h), fmt, dst, sig) { self.drop_setups(); }

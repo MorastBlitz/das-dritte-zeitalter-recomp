@@ -19,10 +19,10 @@ static void guest_main() {
 }
 
 namespace gcrecomp { void gc_watch_init(); }
-extern "C" int gcdisc_locate(const char* ini, char* disc1, char* disc2, size_t cap);
+extern "C" int gcdisc_locate(char* disc1, char* disc2, size_t cap);
 
 // Start aus dem .app-Bundle: Arbeitsordner steht in Contents/Resources/launch.cfg (cwd=). Wurde er verschoben, gilt der Ordner neben der App.
-// Die Disc-Images stehen in discs.ini im Arbeitsordner; fehlen sie, fragt ein Dateidialog danach (gcsched/src/discs.rs).
+// Die Disc-Images stehen in ~/Library/Application Support/The Third Age/discs.ini; fehlen sie, fragt ein Dateidialog danach (gcsched/src/discs.rs).
 static bool load_bundle_cfg(std::vector<std::string>& args) {
     char exe[4096]; uint32_t n = sizeof exe;
     if (_NSGetExecutablePath(exe, &n) != 0) return false;
@@ -38,8 +38,7 @@ static bool load_bundle_cfg(std::vector<std::string>& args) {
     if (!usable(cwd)) cwd = mac + "/../../..";
     if (!usable(cwd) || chdir(cwd.c_str()) != 0) return false;
     static char d1[4096], d2[4096];
-    const char* ini = getenv("GC_DISCS");
-    if (!gcdisc_locate(ini ? ini : "discs.ini", d1, d2, sizeof d1)) exit(0);   // Auswahl abgebrochen
+    if (!gcdisc_locate(d1, d2, sizeof d1)) exit(0);   // Auswahl abgebrochen
     args = {"third_age", "dol/main.dol", d1, "--run"};
     return true;
 }

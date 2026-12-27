@@ -10,6 +10,7 @@ pub mod audio;
 pub mod canvas;
 pub mod discs;
 pub mod present;
+pub mod sysstat;
 pub mod gx;
 pub mod ui;
 pub mod vsync;

@@ -20,6 +20,8 @@
 __pycache__/
 # Eigener Klon, Änderungen siehe patches/
 /tools/
+# Verpackungsbilder (urheberrechtlich geschützt)
+/cover/
 # Lokales
 /gc.log
 /pid

@@ -27,6 +27,7 @@ metal = "0.29.0"   # dieselbe Version wie wgpu-hal
 pollster = "0.3"
 gilrs = "0.11"
 fontdue = "0.9.5"
+png = "0.17"
 libc = "0.2"
 raw-window-handle = "0.6"
 rfd = { version = "0.15", default-features = false }

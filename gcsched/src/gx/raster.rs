@@ -529,6 +529,9 @@ impl Gx {
             let used = stages.iter().any(|s| s.tex_en && s.map == m);
             let mode = self.bp[mode_r]; let i0 = self.bp[img0]; let addr = self.bp[img3] << 5;
             let (w, h, fmt) = (((i0 & 0x3FF) + 1) as usize, (((i0 >> 10) & 0x3FF) + 1) as usize, (i0 >> 20) & 15);
+            // Großes I4-Feld = Schriftfeld, in das die CPU Zeile für Zeile Text schreibt: von Anfang an vollständig prüfen
+            let text = fmt == 0 && (65_536..=131_072).contains(&(w * h / 2));
+            if used && text { self.dyn_tex.entry(addr).or_insert_with(|| (w * h / 2, std::cell::Cell::new(0))); }
             let mut gpu_id = 0u32;
             if used && addr != 0 && self.gpu.is_some() {
                 let sig = self.ram_sig(addr, ((w + 7) & !7) * ((h + 7) & !7) * 4);
@@ -551,7 +554,7 @@ impl Gx {
                     { let now = crate::GAME_FRAMES.load(std::sync::atomic::Ordering::Relaxed);
                       let e = self.tex_last.entry(addr).or_insert((hash, 0, 0));
                       if e.0 != hash { e.2 = e.1; e.1 = now; e.0 = hash; if e.1 - e.2.min(e.1) < 60 && e.2 != 0 { self.dyn_tex.insert(addr, (real, std::cell::Cell::new(0))); } }
-                      else if now.saturating_sub(e.1) > 180 { self.dyn_tex.remove(&addr); } }
+                      else if !text && now.saturating_sub(e.1) > 180 { self.dyn_tex.remove(&addr); } }
                     if let Some(t) = self.tex_by_hash.get(&hash) { let t = t.clone(); self.tex_cache.insert(key, t.clone()); Some(t) } else {
                     let data = self.ram_u8(addr, size);
                     if crate::gx_flag("GC_TEXLOG") { eprintln!("[TEX] map{} addr={:08X} {}x{} fmt={}", m, addr, w, h, fmt); }
