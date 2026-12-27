@@ -450,6 +450,9 @@ impl Gpu {
         out
     }
 
+    /// Wartet, bis die GPU alles Abgeschickte fertig hat (Messungen).
+    pub fn wait_idle(&self) { self.device.poll(wgpu::Maintain::Wait); }
+
     /// Aufräumen: lange unbenutzte Texturen freigeben.
     fn end_frame(&mut self) {
         self.frame += 1;

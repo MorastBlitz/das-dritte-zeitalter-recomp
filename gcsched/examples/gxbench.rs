@@ -14,13 +14,19 @@ fn main() {
             _ => files.push(a),
         }
     }
-    println!("{:<24} {:>7} {:>7} {:>7}  {:<44} {}", "Frame", "Median", "p95", "max", "Anteile ms (prim/setup/submit/copy/present)", "Bildabweichung");
+    println!("{:<24} {:>7} {:>7} {:>7} {:>7} {:>7}  {:<44} {}", "Frame", "CPU med", "p95", "max", "+GPUmed", "p95", "Anteile ms (prim/setup/submit/copy/present)", "Bildabweichung");
     let mut sum = 0.0;
     for f in &files {
         let mut r = Replay::open(f).unwrap();
         for _ in 0..5 { r.run(); }   // Shader, Texturen, Caches aufwärmen
         for p in &PROF { p.store(0, Relaxed); }
-        let mut t: Vec<f64> = (0..n).map(|_| { let t0 = std::time::Instant::now(); r.run(); t0.elapsed().as_secs_f64() * 1e3 }).collect();
+        // Nach jedem Durchlauf auf die GPU warten: `run` ist damit reine CPU-Zeit, der Rest das Nachlaufen der GPU
+        let mut g = vec![];
+        let mut t: Vec<f64> = (0..n).map(|_| {
+            let t0 = std::time::Instant::now(); r.run(); let c = t0.elapsed().as_secs_f64() * 1e3;
+            r.wait_gpu(); g.push(t0.elapsed().as_secs_f64() * 1e3 - c); c
+        }).collect();
+        g.sort_by(|a, b| a.total_cmp(b));
         let pr: Vec<String> = [2, 3, 4, 5, 6].iter().map(|&i| format!("{:.1}", PROF[i].load(Relaxed) as f64 / 1e6 / n as f64)).collect();
         t.sort_by(|a, b| a.total_cmp(b));
         let name = std::path::Path::new(f).file_stem().unwrap().to_string_lossy().to_string();
@@ -33,7 +39,7 @@ fn main() {
             diff = format!("max {mx}, {px} Pixel > 8");
         }
         if let Some(d) = &save { std::fs::create_dir_all(d).unwrap(); let mut o = b"P6\n640 480\n255\n".to_vec(); o.extend(&img); std::fs::write(format!("{d}/{name}.ppm"), o).unwrap(); }
-        println!("{:<24} {:>7.2} {:>7.2} {:>7.2}  {:<44} {}", name, t[n / 2], t[n * 95 / 100], t[n - 1], pr.join(" / "), diff);
+        println!("{:<24} {:>7.2} {:>7.2} {:>7.2} {:>7.2} {:>7.2}  {:<44} {}", name, t[n / 2], t[n * 95 / 100], t[n - 1], g[n / 2], g[n * 95 / 100], pr.join(" / "), diff);
         sum += t[n / 2];
     }
     println!("Summe Median {:.2} ms", sum);

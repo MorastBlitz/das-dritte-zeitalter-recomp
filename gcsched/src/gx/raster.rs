@@ -217,7 +217,6 @@ pub struct TevSetup {
 
 fn konst_frac(sel: u32) -> f32 { match sel { 0 => 1.0, 1 => 0.875, 2 => 0.75, 3 => 0.625, 4 => 0.5, 5 => 0.375, 6 => 0.25, _ => 0.125 } }
 
-fn sext11(v: u32) -> f32 { let x = (v & 0x7FF) as i32; (if x & 0x400 != 0 { x - 0x800 } else { x }) as f32 / 255.0 }
 
 fn cmp(f: u32, a: u32, r: u32) -> bool { match f { 0 => false, 1 => a < r, 2 => a == r, 3 => a <= r, 4 => a > r, 5 => a != r, 6 => a >= r, _ => true } }
 
@@ -317,7 +316,7 @@ impl TevSetup {
             let mut av = if (al >> 16) & 3 == 3 {
                 let q8 = |f: f32| (f.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
                 let (x, y) = (q8(inp_a(aa)), q8(inp_a(ab)));
-                inp_a(ad) + if (if asub { x == y } else { x > y }) { inp_a(ac) } else { 0.0 }
+                inp_a(ad) + if if asub { x == y } else { x > y } { inp_a(ac) } else { 0.0 }
             } else { (inp_a(ad) + if asub { -amix } else { amix } + abias) * ascale };
             if aclamp { av = av.clamp(0.0, 1.0); }
             // Ziel schreiben (Farbe und Alpha können in verschiedene Register gehen)

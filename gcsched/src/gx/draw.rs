@@ -60,7 +60,12 @@ impl View {
         let q = |f: f32| (f * 255.0 + 0.5) as u8;   // `as` sättigt auf 0..255
         o[4] = u32::from_le_bytes([q(v.c[0]), q(v.c[1]), q(v.c[2]), q(v.c[3])]);
         for t in 0..ntc { o[5 + 2 * t] = v.tc[t][0].to_bits(); o[6 + 2 * t] = v.tc[t][1].to_bits(); }
-        out.extend_from_slice(&o[..5 + 2 * ntc]);
+        // Immer den ganzen Block kopieren (feste Länge, kein memcpy-Aufruf), aber nur den benutzten Teil zählen
+        out.reserve(o.len());
+        unsafe {
+            std::ptr::copy_nonoverlapping(o.as_ptr(), out.as_mut_ptr().add(out.len()), o.len());
+            out.set_len(out.len() + 5 + 2 * ntc);
+        }
     }
 }
 
@@ -102,25 +107,32 @@ impl Gx {
 
         let base = gpu.align_verts(stride);
         let (i0, mut all) = (gpu.idx.len(), true);
+        let mut ins = std::mem::take(&mut self.inside); ins.clear();
         for v in data.chunks_exact(ctx.size.max(1)).take(cnt) {
             let v = ctx.vertex(&self.xf, ram, v, mi, ntc);
-            all &= inside(&v);
+            let i = inside(&v); all &= i; ins.push(i);
             view.put(&v, ntc, &mut gpu.verts);
         }
         if all {
             for_tris(op, cnt, |a, b, c| gpu.idx.extend_from_slice(&[base + a as u32, base + b as u32, base + c as u32]));
         } else {
             // Mindestens eine Ecke liegt vor der Near-Plane: betroffene Dreiecke auf der CPU beschneiden
-            let pv: Vec<PV> = data.chunks_exact(ctx.size.max(1)).take(cnt).map(|v| ctx.vertex(&self.xf, ram, v, mi, ntc)).collect();
+            let at = |i: usize| ctx.vertex(&self.xf, ram, &data[i * ctx.size..(i + 1) * ctx.size], mi, ntc);
             for_tris(op, cnt, |a, b, c| {
-                if inside(&pv[a]) && inside(&pv[b]) && inside(&pv[c]) { gpu.idx.extend_from_slice(&[base + a as u32, base + b as u32, base + c as u32]); return; }
-                let (poly, np) = clip_near(&[pv[a], pv[b], pv[c]], false);
-                if np < 3 { return; }
-                let n0 = (gpu.verts.len() / stride) as u32;
-                for p in &poly[..np] { view.put(p, ntc, &mut gpu.verts); }
-                for i in 1..np as u32 - 1 { gpu.idx.extend_from_slice(&[n0, n0 + i, n0 + i + 1]); }
+                match (ins[a], ins[b], ins[c]) {
+                    (true, true, true) => gpu.idx.extend_from_slice(&[base + a as u32, base + b as u32, base + c as u32]),
+                    (false, false, false) => {}
+                    _ => {
+                        let (poly, np) = clip_near(&[at(a), at(b), at(c)], false);
+                        if np < 3 { return; }
+                        let n0 = (gpu.verts.len() / stride) as u32;
+                        for p in &poly[..np] { view.put(p, ntc, &mut gpu.verts); }
+                        for i in 1..np as u32 - 1 { gpu.idx.extend_from_slice(&[n0, n0 + i, n0 + i + 1]); }
+                    }
+                }
             });
         }
+        self.inside = ins;
         let n = gpu.idx.len() - i0;
         gpu.extend_cmd(n as u32, cnt as u64);
         if n > 0 && draw_log_on() { self.draw_log(&gpu.verts[base as usize * stride..], stride, n / 3, su, cull); }

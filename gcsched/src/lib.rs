@@ -153,7 +153,8 @@ pub extern "C" fn gcs_start_vblank(hz: u32) {
         .spawn(move || {
             // GC_TURBO=n: n-facher Takt, um in Testläufen schneller zu einer Szene zu kommen
             let turbo: u64 = std::env::var("GC_TURBO").ok().and_then(|v| v.parse().ok()).unwrap_or(1).max(1);
-            let period = Duration::from_micros(1_000_000 / (hz.max(1) as u64 * turbo));
+            let hz = hz.max(1) as u64;
+            let mut period = Duration::from_micros(1_000_000 / (hz * turbo));
             let mut next = std::time::Instant::now() + period;
             loop {
                 let now = std::time::Instant::now();
@@ -161,6 +162,7 @@ pub extern "C" fn gcs_start_vblank(hz: u32) {
                     std::thread::sleep(next - now - Duration::from_micros(1500));
                 }
                 while std::time::Instant::now() < next { std::hint::spin_loop(); }
+                if turbo > 1 && TURBO_OFF.load(Ordering::Relaxed) { period = Duration::from_micros(1_000_000 / hz); }
                 next = (next + period).max(std::time::Instant::now() - period);
                 VBLANKS.fetch_add(1, Ordering::Relaxed);
                 gcs_post_event(EV_VBLANK);
@@ -200,6 +202,8 @@ pub(crate) static PAD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU
 #[no_mangle]
 pub extern "C" fn gcpad_state() -> u64 { PAD.load(std::sync::atomic::Ordering::Relaxed) }
 
+/// Beendet GC_TURBO, sobald ein Frame mit mindestens GC_TURBO_UNTIL Draws gezeichnet wurde.
+pub(crate) static TURBO_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub(crate) static GAME_FRAMES: AtomicU64 = AtomicU64::new(0);
 pub(crate) static FRAME: std::sync::Mutex<Option<Vec<u32>>> = std::sync::Mutex::new(None);
 
