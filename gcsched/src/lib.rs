@@ -7,6 +7,7 @@
 
 pub mod ax;
 pub mod audio;
+mod boot;
 pub mod canvas;
 mod card;
 pub mod discs;
@@ -211,7 +212,7 @@ pub extern "C" fn gcs_run_main(f: extern "C" fn()) {
     let h = std::thread::Builder::new()
         .name("guest-main".into())
         .stack_size(256 << 20)
-        .spawn(move || f())
+        .spawn(move || { if std::env::var("GC_HEADLESS").is_err() { boot::wait(); } f() })
         .unwrap();
     // Hauptthread = Fenster (macOS verlangt das). Ohne Fenster (GC_HEADLESS) einfach warten.
     if std::env::var("GC_HEADLESS").is_ok() {

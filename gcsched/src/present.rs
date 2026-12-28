@@ -193,6 +193,8 @@ pub fn side_panel(w: u32, h: u32, st: &Settings) -> Option<[f32; 4]> {
     if x1 - x0 < 0.062 { return None; }
     Some([x0 * k, win * 0.5 * k, (x1 - x0) * k, (bottom - win * 0.5) * k])
 }
+/// Seitenverhältnis des Spielbilds im Fenster
+pub fn picture_aspect(w: u32, h: u32, st: &Settings) -> f32 { let r = layout(w, h, st).0; r[2] / r[3] }
 /// Linker Rand des Spielbilds
 pub fn picture_x(w: u32, h: u32, st: &Settings) -> f32 { layout(w, h, st).0[0] }
 
@@ -317,9 +319,11 @@ impl Presenter {
     }
     /// Bild aus dem Hauptspeicher (0x00RRGGBB): Software-Renderer und Tests
     pub fn set_pixels(&mut self, px: &[u32], w: u32, h: u32) {
+        self.set_rgba(&px.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8, 255]).collect::<Vec<u8>>(), w, h);
+    }
+    pub fn set_rgba(&mut self, px: &[u8], w: u32, h: u32) {
         let t = texture(&self.device, w, h, RGBA);
-        let b: Vec<u8> = px.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8, 255]).collect();
-        upload(&self.queue, &t, w, h, &b);
+        upload(&self.queue, &t, w, h, px);
         self.img = Arc::new(t); self.frame = None; self.rebind();
     }
     /// Menüebene in Fenstergröße, RGBA mit eingerechneter Deckkraft. Hochgeladen wird nur der Bereich `r` (x0, y0, x1, y1).

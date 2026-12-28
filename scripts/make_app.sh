@@ -11,6 +11,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp launcher/build/das_dritte_zeitalter "$APP/Contents/MacOS/das_dritte_zeitalter"
 cp icon/AppIcon.icns "$APP/Contents/Resources/"   # gezeichnet von icon/make_icon.py
 [ -d cover ] && cp cover/*.png "$APP/Contents/Resources/"   # Spielhülle für das F1-Menü, liegt nicht im Repo
+for f in startup/*.mp4; do [ -f "$f" ] && cp "$f" "$APP/Contents/Resources/startup.mp4" && break; done   # Startanimation, liegt nicht im Repo
 cat > "$APP/Contents/Info.plist" <<PL
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

@@ -28,6 +28,9 @@ ersten Start nach ihnen. Speicherkarte, Einstellungen und Protokoll liegen in `~
 
 F1 (am Controller Select) öffnet im Spiel die Einstellungen (dort auch „Konsole zurücksetzen“), F2 die Leistungsanzeige, F3 schaltet das Vollbild um.
 
+Liegt beim Bauen der App ein Video in `startup/` (`*.mp4`), läuft es als Startanimation vor dem Spiel. Jede Spieltaste überspringt es, abschalten
+lässt es sich unter „Bild, Ton und Start“. Das Repository enthält kein solches Video.
+
 Die wiederverwendbaren Teile für andere GameCube-Spiele liegen in [gamecube-static-recompile](https://github.com/MorastBlitz/gamecube-static-recompile).
 
 ## Lizenz

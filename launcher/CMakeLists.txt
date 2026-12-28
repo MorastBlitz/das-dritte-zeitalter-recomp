@@ -14,4 +14,4 @@ add_executable(das_dritte_zeitalter main.cpp os_sched.cpp dsp_hle.cpp di_hle.cpp
 add_dependencies(das_dritte_zeitalter gcsched_build)
 target_include_directories(das_dritte_zeitalter PRIVATE ../recompiled)
 target_compile_options(das_dritte_zeitalter PRIVATE -O1 -w -fwrapv)
-target_link_libraries(das_dritte_zeitalter PRIVATE gcrecomp_runtime gcrecomp_tools ${GCSCHED_LIB} "-framework Cocoa" "-framework CoreFoundation" "-framework CoreGraphics" "-framework AppKit" "-framework Foundation" "-framework Metal" "-framework QuartzCore" "-framework IOKit" "-framework CoreServices" "-framework Carbon" "-framework MetalKit" "-framework AudioToolbox" "-framework CoreVideo")
+target_link_libraries(das_dritte_zeitalter PRIVATE gcrecomp_runtime gcrecomp_tools ${GCSCHED_LIB} "-framework Cocoa" "-framework CoreFoundation" "-framework CoreGraphics" "-framework AppKit" "-framework Foundation" "-framework Metal" "-framework QuartzCore" "-framework IOKit" "-framework CoreServices" "-framework Carbon" "-framework MetalKit" "-framework AudioToolbox" "-framework CoreVideo" "-framework CoreMedia" "-framework AVFoundation")

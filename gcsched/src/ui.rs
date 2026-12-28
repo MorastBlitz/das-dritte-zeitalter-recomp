@@ -2,12 +2,13 @@
 //! Das Menü liegt als eigene Ebene in Fensterauflösung über dem Bild (canvas.rs, present.rs), die Einstellungen in `settings.ini`.
 
 use crate::canvas::{Canvas, Fonts, Image};
-use crate::present::{picture_x, side_panel, Presenter, CASES, FILTERS};
+use crate::present::{picture_aspect, picture_x, side_panel, Presenter, CASES, FILTERS};
 use crate::sysstat::{self, Sample};
-use crate::discs;
+use crate::{boot, discs};
 use gilrs::{Axis, Button, EventType, Gilrs};
 use minifb::{Key, KeyRepeat, Window, WindowOptions};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 macro_rules! keytab { ($($k:ident),* $(,)?) => { &[$((Key::$k, stringify!($k))),*] }; }
 static KEYS: &[(Key, &str)] = keytab!(
@@ -49,6 +50,7 @@ pub struct Settings {
     pub scale: u8,    // 1 oder 2
     pub deadzone: u8, // Prozent
     pub skip_intro: bool,
+    pub boot: bool,          // Startanimation
     pub stats: u8,    // Index in STATS
     pub volume: u8,   // Prozent
     pub filter: u8,   // Index in present::FILTERS
@@ -65,51 +67,57 @@ impl Settings {
     pub fn default() -> Settings {
         use Key::*;
         Settings {
-            aspect: 0, scale: 1, deadzone: 15, skip_intro: false, stats: 0, volume: 100, filter: 0, res: 3, scan: 70, frame: 1, full: false, sens: [100; 2],
+            aspect: 0, scale: 1, deadzone: 15, skip_intro: false, boot: true, stats: 0, volume: 100, filter: 0, res: 3, scan: 70, frame: 1, full: false, sens: [100; 2],
             kb: vec![X, Z, S, A, Enter, W, Q, E, I, K, J, L, Up, Down, Left, Right, T, G, F, H],
             pad: vec![Button::South, Button::West, Button::East, Button::North, Button::Start, Button::RightTrigger,
                       Button::LeftTrigger2, Button::RightTrigger2, Button::DPadUp, Button::DPadDown, Button::DPadLeft, Button::DPadRight],
         }
     }
     fn path() -> String { std::env::var("GC_SETTINGS").unwrap_or_else(|_| "settings.ini".into()) }
+    fn parse(&mut self, t: &str) {
+        let s = self;
+        for l in t.lines() {
+            let Some((k, v)) = l.split_once('=') else { continue };
+            let (k, v) = (k.trim(), v.trim());
+            match k {
+                "aspect" => s.aspect = v.parse().unwrap_or(0).min(2),
+                "scale" => s.scale = v.parse().unwrap_or(1).clamp(1, 2),
+                "skip_intro" => s.skip_intro = v == "1",
+                "startup" => s.boot = v == "1",
+                "stats" => s.stats = v.parse().unwrap_or(0).min(STATS.len() as u8 - 1),
+                "filter" => s.filter = v.parse().unwrap_or(0).min(FILTERS.len() as u8 - 1),
+                "res" => s.res = v.parse().unwrap_or(3).clamp(1, 4),
+                "scan" => s.scan = v.parse().unwrap_or(70).min(100),
+                "frame" => s.frame = v.parse::<u8>().unwrap_or(1).min(CASES.len() as u8 - 1),
+                "sens_stick" => s.sens[0] = v.parse().unwrap_or(100).clamp(50, 200),
+                "sens_cstick" => s.sens[1] = v.parse().unwrap_or(100).clamp(50, 200),
+                "fullscreen" => s.full = v == "1",
+                "volume" => s.volume = v.parse().unwrap_or(100).min(100),
+                "deadzone" => s.deadzone = v.parse().unwrap_or(15).min(50),
+                _ => {
+                    if let Some(id) = k.strip_prefix("kb.") { if let (Some(i), Some(key)) = (ACTIONS.iter().position(|a| a.0 == id), key_from(v)) { s.kb[i] = key; } }
+                    if let Some(id) = k.strip_prefix("pad.") { if let (Some(i), Some(b)) = (ACTIONS.iter().position(|a| a.0 == id), btn_from(v)) { if i < NBTN { s.pad[i] = b; } } }
+                }
+            }
+        }
+    }
     pub fn load() -> Settings {
         let mut s = Settings::default();
         if let Ok(t) = std::fs::read_to_string(Self::path()) {
-            for l in t.lines() {
-                let Some((k, v)) = l.split_once('=') else { continue };
-                let (k, v) = (k.trim(), v.trim());
-                match k {
-                    "aspect" => s.aspect = v.parse().unwrap_or(0).min(2),
-                    "scale" => s.scale = v.parse().unwrap_or(1).clamp(1, 2),
-                    "skip_intro" => s.skip_intro = v == "1",
-                    "stats" => s.stats = v.parse().unwrap_or(0).min(STATS.len() as u8 - 1),
-                    "filter" => s.filter = v.parse().unwrap_or(0).min(FILTERS.len() as u8 - 1),
-                    "res" => s.res = v.parse().unwrap_or(3).clamp(1, 4),
-                    "scan" => s.scan = v.parse().unwrap_or(70).min(100),
-                    "frame" => s.frame = v.parse::<u8>().unwrap_or(1).min(CASES.len() as u8 - 1),
-                    "sens_stick" => s.sens[0] = v.parse().unwrap_or(100).clamp(50, 200),
-                    "sens_cstick" => s.sens[1] = v.parse().unwrap_or(100).clamp(50, 200),
-                    "fullscreen" => s.full = v == "1",
-                    "volume" => s.volume = v.parse().unwrap_or(100).min(100),
-                    "deadzone" => s.deadzone = v.parse().unwrap_or(15).min(50),
-                    _ => {
-                        if let Some(id) = k.strip_prefix("kb.") { if let (Some(i), Some(key)) = (ACTIONS.iter().position(|a| a.0 == id), key_from(v)) { s.kb[i] = key; } }
-                        if let Some(id) = k.strip_prefix("pad.") { if let (Some(i), Some(b)) = (ACTIONS.iter().position(|a| a.0 == id), btn_from(v)) { if i < NBTN { s.pad[i] = b; } } }
-                    }
-                }
-            }
+            s.parse(&t);
         }
         crate::audio::VOLUME.store(s.volume as u32, std::sync::atomic::Ordering::Relaxed);
         s
     }
-    pub fn save(&self) {
+    pub fn save(&self) { let _ = std::fs::write(Self::path(), self.text()); }
+    fn text(&self) -> String {
         let mut t = format!("aspect={}\nscale={}\ndeadzone={}\nskip_intro={}\nstats={}\nvolume={}\nfilter={}\nres={}\nscan={}\nframe={}\nsens_stick={}\nsens_cstick={}\n", self.aspect, self.scale, self.deadzone, self.skip_intro as u8, self.stats, self.volume, self.filter, self.res, self.scan, self.frame as u8, self.sens[0], self.sens[1]);
         for (i, a) in ACTIONS.iter().enumerate() {
             t += &format!("kb.{}={}\n", a.0, key_name(self.kb[i]));
             if i < NBTN { t += &format!("pad.{}={}\n", a.0, btn_name(self.pad[i])); }
         }
-        t += &format!("fullscreen={}\n", self.full as u8);
-        let _ = std::fs::write(Self::path(), t);
+        t += &format!("fullscreen={}\nstartup={}\n", self.full as u8, self.boot as u8);
+        t
     }
 }
 
@@ -205,7 +213,7 @@ impl Menu {
             Page::Display => ("Bild, Ton und Start".into(), vec![
                 adj("Seitenverhältnis", aspect_name(st.aspect).into()), adj("Fenstergröße", format!("{}x", st.scale)), adj("Auflösung des Spiels", format!("{}x ({} × {})", st.res, 640 * st.res as u32, 480 * st.res as u32)),
                 adj("Bildfilter", FILTERS[st.filter as usize].into()), adj("Bildzeilen (bei Röhre)", format!("{} %", st.scan)), adj("Fernsehgehäuse (bei Röhre und 4:3)", CASES[st.frame as usize].into()),
-                adj("Lautstärke", format!("{} %", st.volume)), adj("Intro überspringen", onoff(st.skip_intro)), adj("Leistungsanzeige (F2)", STATS[st.stats as usize].into()), adj("Vollbild (F3)", onoff(st.full)), go("Zurück")]),
+                adj("Lautstärke", format!("{} %", st.volume)), if boot::file().is_some() { adj("Startanimation", onoff(st.boot)) } else { val("Startanimation", "kein Video vorhanden".into()) }, adj("Intro überspringen", onoff(st.skip_intro)), adj("Leistungsanzeige (F2)", STATS[st.stats as usize].into()), adj("Vollbild (F3)", onoff(st.full)), go("Zurück")]),
             Page::Cover => ("Der Herr der Ringe: Das dritte Zeitalter".into(), vec![go("Zurück")]),
             Page::Keys => {
                 let mut v: Vec<Item> = ACTIONS.iter().enumerate().map(|(i, a)| val(a.1, if self.capture && i == self.cur { "Taste drücken …".into() } else { key_label(st.kb[i]).into() })).collect();
@@ -266,10 +274,11 @@ impl Menu {
                     (Page::Display, 4) => { st.scan = (st.scan as i32 + 10 * dir).clamp(0, 100) as u8; st.save(); }
                     (Page::Display, 5) => { st.frame = (st.frame as i32 + dir).rem_euclid(CASES.len() as i32) as u8; st.save(); refit = true; }
                     (Page::Display, 6) => { st.volume = (st.volume as i32 + 10 * dir).clamp(0, 100) as u8; st.save(); crate::audio::VOLUME.store(st.volume as u32, Ordering::Relaxed); }
-                    (Page::Display, 7) => { st.skip_intro = !st.skip_intro; SKIP_INTRO.store(st.skip_intro, Ordering::Relaxed); st.save(); }
-                    (Page::Display, 8) => { st.stats = (st.stats as i32 + dir).rem_euclid(STATS.len() as i32) as u8; st.save(); }
-                    (Page::Display, 9) => st.full = !st.full,   // das Fenster folgt in window_loop
-                    (Page::Display, 10) if matches!(nav, Nav::Ok) => { self.page = Page::Main; self.cur = 1; }
+                    (Page::Display, 7) => if boot::file().is_some() { st.boot = !st.boot; st.save(); }
+                    (Page::Display, 8) => { st.skip_intro = !st.skip_intro; SKIP_INTRO.store(st.skip_intro, Ordering::Relaxed); st.save(); }
+                    (Page::Display, 9) => { st.stats = (st.stats as i32 + dir).rem_euclid(STATS.len() as i32) as u8; st.save(); }
+                    (Page::Display, 10) => st.full = !st.full,   // das Fenster folgt in window_loop
+                    (Page::Display, 11) if matches!(nav, Nav::Ok) => { self.page = Page::Main; self.cur = 1; }
                     (Page::Card, i) if i < 6 && matches!(nav, Nav::Ok) => {
                         if crate::save::state() == crate::save::Save::Busy { self.armed = false; self.msg = "Es wird gerade gespeichert, bitte kurz warten.".into(); }
                         else if self.card_pressed(i, std::path::Path::new(""), &card_path()) {
@@ -435,6 +444,9 @@ impl FullSync {
 /// Select (View, Create, −) oder Home öffnet und schließt das Menü, solange die Taste nicht fürs Spiel belegt ist. Der GameCube kennt beide nicht.
 fn opens_menu(b: Button, st: &Settings) -> bool { matches!(b, Button::Select | Button::Mode) && !st.pad.contains(&b) }
 
+/// Tasten, die die Startanimation überspringen: alle Spieltasten, Eingabe, Leertaste und Esc
+fn skips_boot(k: Key, st: &Settings) -> bool { matches!(k, Key::Enter | Key::Space | Key::Escape) || st.kb.contains(&k) }
+
 static SKIP_INTRO: AtomicBool = AtomicBool::new(false);
 /// Für launcher/intro_hle.cpp: Vorspann abbrechen? Ohne Fenster entscheidet GC_SKIPINTRO.
 #[no_mangle]
@@ -512,7 +524,7 @@ fn pan_input(win: &Window, gilrs: &Option<Gilrs>, deadzone: u8) -> [f32; 2] {
 
 struct Stats { t0: std::time::Instant, frames0: u64, win0: u32, game_fps: f32, win_fps: f32, ms: f32 }
 impl Stats {
-    fn new() -> Stats { Stats { t0: std::time::Instant::now(), frames0: 0, win0: 0, game_fps: 0.0, win_fps: 0.0, ms: 0.0 } }
+    fn new() -> Stats { Stats { t0: Instant::now(), frames0: 0, win0: 0, game_fps: 0.0, win_fps: 0.0, ms: 0.0 } }
     fn update(&mut self, win_frames: u32) {
         let dt = self.t0.elapsed().as_secs_f64();
         if dt >= 0.5 {
@@ -521,7 +533,7 @@ impl Stats {
             self.win_fps = ((win_frames - self.win0) as f64 / dt) as f32;
             self.ms = if self.game_fps > 0.0 { 1000.0 / self.game_fps } else { 0.0 };
             if crate::gx_flag("GC_FPSLOG") { eprintln!("[FPS] frame={} game={:.1} win={:.0}", gf, self.game_fps, self.win_fps); }
-            self.t0 = std::time::Instant::now(); self.frames0 = gf; self.win0 = win_frames;
+            self.t0 = Instant::now(); self.frames0 = gf; self.win0 = win_frames;
         }
     }
     /// Zeilen (Name, Wert) der eingestellten Stufe
@@ -634,15 +646,20 @@ pub fn window_loop(done: &dyn Fn() -> bool) {
     let mut hint = 360u32;
     if let Ok(v) = std::env::var("GC_MENU") { menu.open = true; menu.page = match v.as_str() { "1" => Page::Display, "2" => Page::Keys, "3" => Page::Pad, "4" => Page::Card, "5" => Page::Cover, _ => Page::Main }; }
     let mut frames = 0u32;
-    // GC_UINAV="Bild:u|d|l|r|o|b,...": Menübedienung per Skript (Testhilfe, zusammen mit GC_MENU)
+    // GC_UINAV="Bild:u|d|l|r|o|b|s,...": Menübedienung per Skript (Testhilfe, zusammen mit GC_MENU), s = Startanimation überspringen
     let nav_script: Vec<(u32, String)> = std::env::var("GC_UINAV").map(|v| v.split(',').filter_map(|e| { let (f, c) = e.split_once(':')?; Some((f.parse().ok()?, c.to_string())) }).collect()).unwrap_or_default();
     let mut nav_done = u32::MAX;
     let shot_at: u32 = std::env::var("GC_UISHOT_AT").ok().and_then(|v| v.parse().ok()).unwrap_or(90);
     let mut stats = Stats::new();
     let (mut disc_asked, mut disc_a) = (false, true);
     let mut held = false;
-    let mut pan_t = std::time::Instant::now();
-    let (mut full, t0) = (FullSync::new(), std::time::Instant::now());
+    let mut pan_t = Instant::now();
+    let (mut full, t0) = (FullSync::new(), Instant::now());
+    // Startanimation. Das Spiel beginnt erst danach (boot::wait).
+    let mut movie = if st.boot && test_img.is_none() { boot::file().map(boot::Movie::open) } else { None };
+    if movie.is_none() { boot::release(); }
+    let mut shown_boot = 0;
+    let mut settled = None;   // seit wann das Vollbild steht
     while win.is_open() && !done() {
         let mut newf = false;
         if let Some(fr) = crate::pop_frame() {
@@ -671,7 +688,7 @@ pub fn window_loop(done: &dyn Fn() -> bool) {
         stats.update(frames);
         if nav_script.iter().any(|(f, c)| *f == frames && c == "m") { toggle = true; }
         if toggle { menu.open = !menu.open; menu.capture = false; menu.armed = false; menu.msg.clear(); menu.page = Page::Main; menu.cur = 0; }
-        let mut refit = false;
+        let was_open = menu.open; let mut refit = false;
         if menu.open {
             let nav = if let Nav::None = pad_nav {
                 if win.is_key_pressed(Key::Up, KeyRepeat::Yes) { Nav::Up }
@@ -711,25 +728,36 @@ pub fn window_loop(done: &dyn Fn() -> bool) {
             }
         }
         let (w, h, resized) = out.resize();
+        if let Some(m) = movie.as_mut() {
+            // Startet das Programm im Vollbild, zuerst den Übergang von macOS abwarten
+            if settled.is_none() && out.fullscreen() { settled = Some(t0.elapsed()); }
+            let now = t0.elapsed(); let ready = !st.full || settled.is_some_and(|t| now > t + Duration::from_millis(900)) || now > Duration::from_secs(3);
+            let skip = !was_open && !toggle && (pad_btn.is_some() || nav_script.iter().any(|(f, c)| *f == frames && c == "s") || win.get_keys_pressed(KeyRepeat::No).iter().any(|k| skips_boot(*k, &st)));
+            match if skip { boot::Step::End } else { m.step(Instant::now(), ready) } {
+                boot::Step::Show(f) => { let (px, pw, ph) = boot::cut(&f, picture_aspect(w as u32, h as u32, &st)); out.set_rgba(&px, pw, ph); newf = true; shown_boot += 1; }
+                boot::Step::End => { eprintln!("[BOOT] Startanimation: {shown_boot} Bilder, zu Ende nach {:.1} s", now.as_secs_f32()); out.set_pixels(&[0; 4], 2, 2); newf = true; movie = None; held = true; boot::release(); }   // held: die Taste soll nicht im Spiel ankommen
+                boot::Step::Same => {}
+            }
+        }
         // Vergrößertes Cover: gehaltene Pfeiltasten, Steuerkreuz und linker Stick verschieben es gleichmäßig
-        let dt = pan_t.elapsed().as_secs_f32().min(0.1); pan_t = std::time::Instant::now();
+        let dt = pan_t.elapsed().as_secs_f32().min(0.1); pan_t = Instant::now();
         if let (true, Page::Cover, 1.., Some(im)) = (menu.open, menu.page, menu.cover.zoom, covers.get(menu.cover.sel)) {
             let d = pan_input(&win, &gp.gilrs, st.deadzone).map(|v| v * dt * 1.1);
             menu.cover.place([w as f32, h as f32], [im.w as f32, im.h as f32], d);
         }
         // Menüebene nur neu zeichnen, wenn sich ihr Inhalt geändert hat
-        if !menu.open && hint > 0 && newf { hint -= 1; }
-        let note = match discs::wanted() { Some(n) => format!("Disc {} fehlt. A-Taste: Datei auswählen", n + 1), None if hint > 0 => if gp.name().is_some() { "F1 oder Select: Einstellungen   F3: Vollbild".into() } else { "F1: Einstellungen   F3: Vollbild".into() }, None => String::new() };
+        if !menu.open && hint > 0 && newf && movie.is_none() { hint -= 1; }
+        let note = match discs::wanted() { Some(n) => format!("Disc {} fehlt. A-Taste: Datei auswählen", n + 1), None if hint > 0 && movie.is_none() => if gp.name().is_some() { "F1 oder Select: Einstellungen   F3: Vollbild".into() } else { "F1: Einstellungen   F3: Vollbild".into() }, None => String::new() };
         let mut key = format!("{w}x{h}|{note}");
         let panel = if st.stats > 0 { side_panel(w as u32, h as u32, &st) } else { None };
-        let show = st.stats > 0 && (!menu.open || panel.is_some());   // im Gehäuse stört die Anzeige auch das Menü nicht
+        let show = st.stats > 0 && movie.is_none() && (!menu.open || panel.is_some());   // im Gehäuse stört die Anzeige auch das Menü nicht
         key += &format!("{panel:?}{}", st.frame);
         sysstat::set_active(st.stats >= 2);
         let load = if show && st.stats >= 2 { sysstat::latest() } else { None };
         if show { key += &format!("{:?}{:?}", stats.lines(st.stats, &load), load.as_ref().filter(|_| st.stats >= 3).map(|s| &s.cores)); }
         if menu.open { key += &format!("|{}|{}|{}|{}|", menu.page as u8, menu.cur, menu.capture, menu.msg); for i in menu.items(&st, &gp).1 { key += &i.label; key += &i.value; } let v = &menu.cover; key += &format!("{}{}{:?}", v.sel, v.zoom, v.at); }
         let dirty = key != shown;
-        if !newf && !resized && !dirty { win.update(); std::thread::sleep(std::time::Duration::from_micros(1000)); continue; }
+        if !newf && !resized && !dirty { win.update(); std::thread::sleep(Duration::from_micros(1000)); continue; }
         if dirty {
             if c.w != w || c.h != h { c = Canvas::new(w, h); }   // neue Größe: auch die Textur ist leer
             let old = c.clear();
@@ -757,6 +785,12 @@ mod tests {
         let mut st = Settings::default();
         assert!(opens_menu(Button::Select, &st) && opens_menu(Button::Mode, &st) && !opens_menu(Button::Start, &st));
         st.pad[0] = Button::Select; assert!(!opens_menu(Button::Select, &st));
+    }
+    #[test]
+    fn boot_animation_is_on_until_switched_off() {
+        assert!(Settings::default().boot);
+        let mut s = Settings { boot: false, ..Settings::default() }; let t = s.text(); s.boot = true; s.parse(&t); assert!(!s.boot);
+        let st = Settings::default(); assert!(skips_boot(Key::Enter, &st) && skips_boot(st.kb[0], &st) && !skips_boot(Key::F1, &st) && !skips_boot(Key::LeftSuper, &st));
     }
     #[test]
     fn cover_zoom_steps_in_and_out() {
@@ -788,7 +822,7 @@ mod tests {
     fn occupied_slot_and_restore_ask_first() {
         let d = std::env::temp_dir().join(format!("gcs_slots_{}", std::process::id())); let _ = std::fs::remove_dir_all(&d); std::fs::create_dir_all(&d).unwrap();
         let card = d.join("memcard_A.raw"); let first = |n: &str| std::fs::read(d.join(n)).unwrap()[0];
-        let put = |v: u8| { std::fs::write(&card, vec![v; crate::card::SIZE]).unwrap(); std::fs::File::options().write(true).open(&card).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60)).unwrap(); };
+        let put = |v: u8| { std::fs::write(&card, vec![v; crate::card::SIZE]).unwrap(); std::fs::File::options().write(true).open(&card).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(60)).unwrap(); };
         let mut m = menu(); m.page = Page::Card; put(5);
         assert!(!m.card_pressed(4, &d, &card)); assert!(m.msg.contains("leer") && !m.armed, "{}", m.msg);
         assert!(!m.card_pressed(1, &d, &card)); assert_eq!(first("memcard_slot2.raw"), 5);            // leerer Slot: sofort

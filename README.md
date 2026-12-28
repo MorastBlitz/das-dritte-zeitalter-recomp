@@ -29,6 +29,9 @@ for them on first launch. Memory card, settings and log are kept in `~/Library/A
 
 In the game, F1 (Select on a controller) opens the settings (including a console reset), F2 the performance display, and F3 toggles full screen. Menus and code comments are in German.
 
+If `startup/` holds a video (`*.mp4`) when the app is built, it plays as a boot animation before the game. Any game button skips it, and it can be
+turned off in the settings. The repository does not include such a video.
+
 The reusable parts for other GameCube games are in [gamecube-static-recompile](https://github.com/MorastBlitz/gamecube-static-recompile).
 
 ## License
