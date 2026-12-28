@@ -51,7 +51,7 @@ def brmodel(w,regs,cr,ctr):
     cond_ok=bool(bo&0x10) or (((cr>>(31-bi))&1)==(1 if bo&8 else 0))
     taken=ctr_ok and cond_ok
     if (w>>26)==16: r30=2 if taken else 1
-    else: r30=0x1234 if taken else 1
+    else: r30=0x1234 if taken and not w&1 else 1   # mit Link: Aufruf, danach geht es hinter dem Befehl weiter
     return r30,ctr
 bad=collections.defaultdict(list); total=collections.Counter()
 for i in range(N):
@@ -83,6 +83,7 @@ for i in range(N):
             if (w>>26) in (59,63,4,48,49,50,51,52,53,54,55): m_&=~0x0F000000&M
             x&=m_; y&=m_
         if mo and j==mo[0]: y=mo[1]
+        if op==31 and xo==339 and j==(w>>21)&31 and (w>>11)&0x3FF==0x20: y=inits[i][2]   # mfxer: Unicorn setzt beim Schreiben von XER das OV-Bit dazu
         if x!=y: diffs.append((nm,x,y))
     if mo:
         got=(a[33]>>29)&1

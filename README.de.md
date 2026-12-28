@@ -16,7 +16,8 @@ Benötigt: Xcode-Werkzeuge, CMake, Rust, Python 3 (für `scripts/dolimg.py` und 
     git clone https://github.com/sp00nznet/gcrecomp tools/gcrecomp
     git -C tools/gcrecomp checkout -b third-age 67491ae
     git -C tools/gcrecomp apply ../../patches/gcrecomp-third-age.patch
-    cmake -S tools/gcrecomp -B tools/gcrecomp/build -DCMAKE_BUILD_TYPE=Release && cmake --build tools/gcrecomp/build -j
+    cmake -S tools/gcrecomp -B tools/gcrecomp/build -DCMAKE_BUILD_TYPE=Release && cmake --build tools/gcrecomp/build --target gcrecomp_recompiler
+    mkdir -p dol && python3 -I scripts/extract_dol.py <Disc1.iso> dol/main.dol
     sh scripts/build.sh          # DOL übersetzen und alles bauen
     sh scripts/make_app.sh       # „Das dritte Zeitalter.app“ erzeugen
 
