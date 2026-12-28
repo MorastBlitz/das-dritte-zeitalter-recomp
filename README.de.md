@@ -8,8 +8,7 @@ Betriebssystem, Laufwerk, Speicherkarte, Ton und Grafik bilden `launcher/` (C++)
 
 **Inoffizielles Fanprojekt**, ohne Verbindung zu Nintendo, Electronic Arts oder anderen Rechteinhabern.
 
-**Es sind keine Spieldaten enthalten.** Nötig sind eigene Abbilder beider Discs als ISO (RVZ wandelt `scripts/rvz2iso.py` um)
-und die daraus entnommene `main.dol` unter `dol/main.dol`.
+**Es sind keine Spieldaten enthalten.** Nötig sind eigene Abbilder beider Discs als ISO (RVZ wandelt `scripts/rvz2iso.py` um).
 
 ## Bauen
 
@@ -23,6 +22,9 @@ Benötigt: Xcode-Werkzeuge, CMake, Rust, Python 3 (für `scripts/dolimg.py` und 
     mkdir -p dol && python3 -I scripts/extract_dol.py <Disc1.iso> dol/main.dol
     sh scripts/build.sh          # DOL übersetzen und alles bauen
     sh scripts/make_app.sh       # „Das dritte Zeitalter.app“ erzeugen
+
+`dol/main.dol` wird nur zum Bauen gebraucht. Die fertige App kann überall liegen, liest das Spiel direkt aus den ISOs und fragt beim
+ersten Start nach ihnen. Speicherkarte, Einstellungen und Protokoll liegen in `~/Library/Application Support/Das dritte Zeitalter/`.
 
 F1 öffnet im Spiel die Einstellungen, F2 die Leistungsanzeige.
 

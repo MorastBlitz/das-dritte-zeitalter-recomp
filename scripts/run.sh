@@ -1,4 +1,4 @@
 #!/bin/sh
-# Startet das Spiel mit der deutschen Disc 1 (Standard). Weitere Argumente werden durchgereicht.
+# Startet das Spiel wie die App. Mit ISO=<Disc1.iso> gelten Speicherkarte und Einstellungen im Projektordner statt der eigenen (für Tests).
 cd "$(dirname "$0")/.."
-exec launcher/build/das_dritte_zeitalter dol/main.dol "${ISO:-Das dritte Zeitalter (Germany) (Disc 1).iso}" --run
+exec launcher/build/das_dritte_zeitalter ${ISO:+"$ISO" --run}

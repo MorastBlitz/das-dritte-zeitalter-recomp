@@ -8,8 +8,7 @@ The game's PowerPC code is translated to C++ with [gcrecomp](https://github.com/
 
 **Unofficial fan project**, not affiliated with or endorsed by Nintendo, Electronic Arts or any other rights holder.
 
-**No game data is included.** You need your own images of both discs as ISO files (`scripts/rvz2iso.py` converts RVZ) and the
-`main.dol` extracted from them, placed at `dol/main.dol`.
+**No game data is included.** You need your own images of both discs as ISO files (`scripts/rvz2iso.py` converts RVZ).
 
 ## Building
 
@@ -24,6 +23,9 @@ Requirements: Xcode command line tools, CMake, Rust, Python 3 (`scripts/dolimg.p
     mkdir -p dol && python3 -I scripts/extract_dol.py <disc1.iso> dol/main.dol
     sh scripts/build.sh          # translate the DOL and build everything
     sh scripts/make_app.sh       # create "Das dritte Zeitalter.app"
+
+`dol/main.dol` is only needed for building. The finished app can be placed anywhere, reads the game directly from the ISOs and asks
+for them on first launch. Memory card, settings and log are kept in `~/Library/Application Support/Das dritte Zeitalter/`.
 
 In the game, F1 opens the settings and F2 the performance display. Menus and code comments are in German.
 
