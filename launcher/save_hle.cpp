@@ -9,6 +9,7 @@
 
 using namespace gcrecomp;
 namespace ta { void func_800EC074(PPCContext*, Memory*); }   // Spieltakt: ein Aufruf je Bild
+void intro_tick(PPCContext* ctx, int n);                     // intro_hle.cpp
 extern "C" uint32_t gcsave_tick(uint32_t state);             // gcsched/src/save.rs
 
 namespace {
@@ -70,7 +71,7 @@ void teleport(PPCContext* ctx, int n) {
 void game_tick(PPCContext* ctx, Memory* mem) {
     static int n = 0, waiting = getenv("GC_SAVEAT") ? atoi(getenv("GC_SAVEAT")) : 0;   // GC_SAVEAT=<Takt>: ab dann bei erster Gelegenheit speichern (Testhilfe)
     static const bool log = getenv("GC_SAVELOG");
-    n++; teleport(ctx, n);
+    n++; intro_tick(ctx, n); teleport(ctx, n);
     uint32_t st = state(ctx);
     static uint32_t last = ~0u; if (log && st != last) fprintf(stderr, "[SAVE] Takt %d: %u (Manager %02X)\n", n, st, g_mem.read32(MGR + 0x24)); last = st;
     bool go = gcsave_tick(st); if (waiting && n >= waiting && st == READY) { go = true; waiting = 0; }

@@ -10,7 +10,7 @@ add_custom_command(OUTPUT ${GCSCHED_LIB}
   COMMAND cargo build --release --manifest-path ${CMAKE_SOURCE_DIR}/../gcsched/Cargo.toml
   DEPENDS ${GCSCHED_SRC} ${CMAKE_SOURCE_DIR}/../gcsched/Cargo.toml)
 add_custom_target(gcsched_build DEPENDS ${GCSCHED_LIB})
-add_executable(third_age main.cpp os_sched.cpp dsp_hle.cpp di_hle.cpp si_hle.cpp exi_hle.cpp save_hle.cpp ${RECOMP_SRC})
+add_executable(third_age main.cpp os_sched.cpp dsp_hle.cpp di_hle.cpp si_hle.cpp exi_hle.cpp save_hle.cpp intro_hle.cpp ${RECOMP_SRC})
 add_dependencies(third_age gcsched_build)
 target_include_directories(third_age PRIVATE ../recompiled)
 target_compile_options(third_age PRIVATE -O1 -w -fwrapv)

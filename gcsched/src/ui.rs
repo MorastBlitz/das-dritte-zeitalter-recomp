@@ -7,7 +7,7 @@ use crate::sysstat::{self, Sample};
 use crate::discs;
 use gilrs::{Axis, Button, EventType, Gilrs};
 use minifb::{Key, KeyRepeat, Window, WindowOptions};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 macro_rules! keytab { ($($k:ident),* $(,)?) => { &[$((Key::$k, stringify!($k))),*] }; }
 static KEYS: &[(Key, &str)] = keytab!(
@@ -224,7 +224,7 @@ impl Menu {
                     (Page::Display, 4) => { st.scan = (st.scan as i32 + 10 * dir).clamp(0, 100) as u8; st.save(); }
                     (Page::Display, 5) => { st.frame = (st.frame as i32 + dir).rem_euclid(CASES.len() as i32) as u8; st.save(); refit = true; }
                     (Page::Display, 6) => { st.volume = (st.volume as i32 + 10 * dir).clamp(0, 100) as u8; st.save(); crate::audio::VOLUME.store(st.volume as u32, Ordering::Relaxed); }
-                    (Page::Display, 7) => { st.skip_intro = !st.skip_intro; st.save(); }
+                    (Page::Display, 7) => { st.skip_intro = !st.skip_intro; SKIP_INTRO.store(st.skip_intro, Ordering::Relaxed); st.save(); }
                     (Page::Display, 8) => { st.stats = (st.stats as i32 + dir).rem_euclid(STATS.len() as i32) as u8; st.save(); }
                     (Page::Display, 9) if matches!(nav, Nav::Ok) => { self.page = Page::Main; self.cur = 1; }
                     (Page::Card, i) if i < 6 && matches!(nav, Nav::Ok) => {
@@ -332,8 +332,13 @@ fn make_window() -> Window {
     win
 }
 
-/// Tasten aus GC_SCRIPT, GC_AUTOA und "Intro überspringen" für Eingabeschritt `n` (60 pro Sekunde).
-pub(crate) fn script_pad(n: u64, skip_intro: bool) -> u64 {
+static SKIP_INTRO: AtomicBool = AtomicBool::new(false);
+/// Für launcher/intro_hle.cpp: Vorspann abbrechen? Ohne Fenster entscheidet GC_SKIPINTRO.
+#[no_mangle]
+pub extern "C" fn gcskip_intro() -> u32 { (SKIP_INTRO.load(Ordering::Relaxed) || std::env::var("GC_SKIPINTRO").is_ok()) as u32 }
+
+/// Tasten aus GC_SCRIPT und GC_AUTOA für Eingabeschritt `n` (60 pro Sekunde).
+pub(crate) fn script_pad(n: u64) -> u64 {
     let mut b: u64 = 0;
     // Skripteingabe: GC_SCRIPT="Frame:Taste,..." (Tasten: a b x y start up down left right z l r), 6 Frames gedrückt
     {
@@ -355,7 +360,6 @@ pub(crate) fn script_pad(n: u64, skip_intro: bool) -> u64 {
         }
     }
     if b & 0x40 != 0 { b |= 0xFF << 48; } if b & 0x20 != 0 { b |= 0xFF << 56; }   // Schultertasten auch analog
-    if skip_intro && n >= 300 && n < 2400 && n % 40 < 6 { b |= 0x1000; }
     let auto = std::env::var("GC_AUTOA").is_ok();
     if auto && n % 360 >= 200 && n % 360 < 206 { b |= 0x0100; }
     if auto && n % 360 >= 300 && n % 360 < 306 && n > 800 { b |= 0x1000; }
@@ -364,7 +368,7 @@ pub(crate) fn script_pad(n: u64, skip_intro: bool) -> u64 {
 }
 
 fn compute_pad(win: &Window, st: &Settings, gilrs: &Option<Gilrs>) -> u64 {
-    let mut b = script_pad(crate::VBLANKS.load(Ordering::Relaxed), st.skip_intro);   // die Fensterschleife selbst läuft öfter als 60-mal pro Sekunde
+    let mut b = script_pad(crate::VBLANKS.load(Ordering::Relaxed));   // die Fensterschleife selbst läuft öfter als 60-mal pro Sekunde
     let k = |i: usize| win.is_key_down(st.kb[i]);
     for i in 0..NBTN { if k(i) { b |= ACTIONS[i].2; } }
     let ax = |neg: bool, pos: bool| -> i32 { if neg { -100 } else if pos { 100 } else { 0 } };
@@ -447,7 +451,7 @@ impl Stats {
 fn comma(v: f32) -> String { format!("{v:.1}").replace('.', ",") }
 
 pub fn window_loop(done: &dyn Fn() -> bool) {
-    let mut st = Settings::load();
+    let mut st = Settings::load(); SKIP_INTRO.store(st.skip_intro, Ordering::Relaxed);
     let mut gp = Gp { gilrs: Gilrs::new().ok() };
     if let Some(r) = std::env::var("GC_SCALE").ok().and_then(|v| v.parse().ok()) { st.res = r; }
     crate::RES.store(st.res as u32, Ordering::Relaxed);

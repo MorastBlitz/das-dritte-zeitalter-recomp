@@ -1,0 +1,32 @@
+// "Intro überspringen": Der Vorspann (THX, New Line) ist der Film LOGO. Das Spiel führt ihn in einer Tabelle (0x8029B0F8) als
+// nicht abbrechbar, Tasten wirken deshalb nicht. Hier wird die Abbruchfunktion des Spiels direkt gerufen, sobald er läuft.
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <gcrecomp/runtime.h>
+
+using namespace gcrecomp;
+extern "C" uint32_t gcskip_intro();              // Einstellung, gcsched/src/ui.rs
+
+namespace {
+constexpr uint32_t MOVIE = 0x803471D0 + 0x10;    // Filmabspieler: +0 belegt, +0xC0 Zustand (0 aus, 1-3 laden, 4 läuft, 5 blendet aus), +0x115 Name
+constexpr uint32_t MOVIE_ABORT = 0x80130E2C;     // ruft das Spiel, wenn bei einem abbrechbaren Film eine Taste gedrückt wird
+
+bool is_logo() {
+    for (int i = 0; i < 5; i++) if ((g_mem.read8(MOVIE + 0x115 + i) & ~0x20) != "LOGO"[i]) return false;
+    return true;
+}
+}  // namespace
+
+/// Je Bild aus dem Spieltakt (save_hle.cpp)
+void intro_tick(PPCContext* ctx, int n) {
+    static bool done = false;
+    uint32_t st = g_mem.read32(MOVIE + 0xC0);
+    static const bool log = getenv("GC_MOVIELOG");
+    static uint32_t last = 0; if (log && st != last) fprintf(stderr, "[FILM] Takt %d: Zustand %u, Logo %d\n", n, st, is_logo()); last = st;
+    if (done || st != 4 || !is_logo()) return;
+    done = true;
+    if (!gcskip_intro()) return;
+    PPCContext c = *ctx; c.r[1] = (c.r[1] - 0x400u) & ~15u;
+    g_func_table.call(MOVIE_ABORT, &c, &g_mem);
+}
