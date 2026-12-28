@@ -6,6 +6,8 @@ Statischer Recompile des GameCube-Spiels „Der Herr der Ringe: Das dritte Zeita
 Der PowerPC-Code des Spiels wird mit [gcrecomp](https://github.com/sp00nznet/gcrecomp) nach C++ übersetzt und nativ gebaut;
 Betriebssystem, Laufwerk, Speicherkarte, Ton und Grafik bilden `launcher/` (C++) und `gcsched/` (Rust, wgpu/Metal) nach.
 
+**Inoffizielles Fanprojekt**, ohne Verbindung zu Nintendo, Electronic Arts oder anderen Rechteinhabern.
+
 **Es sind keine Spieldaten enthalten.** Nötig sind eigene Abbilder beider Discs als ISO (RVZ wandelt `scripts/rvz2iso.py` um)
 und die daraus entnommene `main.dol` unter `dol/main.dol`.
 
@@ -13,6 +15,7 @@ und die daraus entnommene `main.dol` unter `dol/main.dol`.
 
 Benötigt: Xcode-Werkzeuge, CMake, Rust, Python 3 (für `scripts/dolimg.py` und `conform/` dazu `capstone` und `unicorn` in `venv/`).
 
+    git clone https://github.com/MorastBlitz/das-dritte-zeitalter-recomp && cd das-dritte-zeitalter-recomp
     git clone https://github.com/sp00nznet/gcrecomp tools/gcrecomp
     git -C tools/gcrecomp checkout -b third-age 67491ae
     git -C tools/gcrecomp apply ../../patches/gcrecomp-third-age.patch
@@ -22,6 +25,8 @@ Benötigt: Xcode-Werkzeuge, CMake, Rust, Python 3 (für `scripts/dolimg.py` und 
     sh scripts/make_app.sh       # „Das dritte Zeitalter.app“ erzeugen
 
 F1 öffnet im Spiel die Einstellungen, F2 die Leistungsanzeige.
+
+Die wiederverwendbaren Teile für andere GameCube-Spiele liegen in [gamecube-static-recompile](https://github.com/MorastBlitz/gamecube-static-recompile).
 
 ## Lizenz
 
