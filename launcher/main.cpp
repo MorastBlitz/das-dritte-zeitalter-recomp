@@ -19,6 +19,7 @@ static void guest_main() {
 }
 
 namespace gcrecomp { void gc_watch_init(); }
+bool di_insert(const char* path);
 extern "C" int gcdisc_locate(char* disc1, char* disc2, size_t cap);
 
 // Start aus dem .app-Bundle: Arbeitsordner steht in Contents/Resources/launch.cfg (cwd=). Wurde er verschoben, gilt der Ordner neben der App.
@@ -61,11 +62,13 @@ int main(int argc, char** argv) {
     GameConfig cfg;
     memcpy(cfg.game_id, "G3AP", 4);
     memcpy(cfg.company_code, "69", 2);
-    { FILE* iso = fopen(argv[2], "rb"); char id[6]; if (iso && fread(id, 1, 6, iso) == 6) { memcpy(cfg.game_id, id, 4); memcpy(cfg.company_code, id + 4, 2); } if (iso) fclose(iso); }
+    { FILE* iso = fopen(argv[2], "rb"); char id[8]; if (iso && fread(id, 1, 8, iso) == 8) { memcpy(cfg.game_id, id, 4); memcpy(cfg.company_code, id + 4, 2); cfg.disc_number = id[6]; } if (iso) fclose(iso); }
     gcrecomp::gc_watch_init();
     init_low_memory(&g_mem, cfg);
     register_os_functions();
     if (!mount_disc_image(argv[2], &g_mem)) fprintf(stderr, "[!] ISO nicht gemountet\n");
+    // Platz für die Dateitabelle: Größe der längsten aller Discs (Disc-Kopf 0x42C), sonst bricht das Spiel beim Wechsel auf Disc 2 ab
+    { uint8_t m[4]; if (di_insert(argv[2]) && disc_read(0x42C, m, 4) == 4) g_mem.write32(0x8000003C, m[0] << 24 | m[1] << 16 | m[2] << 8 | m[3]); }
 
     fprintf(stderr, "[chk] fst@mount %08X %08X\n", g_mem.read32(0x81600000), g_mem.read32(0x81600008));
     register_recompiled_functions(g_func_table);

@@ -11,12 +11,14 @@
 
 using namespace gcrecomp;
 
+bool di_service();
 extern "C" {
 void gcs_init(uint32_t id);
 uint32_t gcs_current();
 void gcs_switch_to(uint32_t next, void (*cb)(uint32_t));
 void gcs_handoff_exit(uint32_t next, void (*cb)(uint32_t));
 uint32_t gcs_take_events();
+uint64_t gcs_timebase();
 uint32_t gcs_has_events();
 void gcs_wait_event(uint64_t timeout_us);
 void gcs_start_vblank(uint32_t hz);
@@ -117,7 +119,7 @@ void pump_events(PPCContext* ctx, bool idle = false) {
         PPCContext cc = c; cc.r[3] = irq; cc.r[4] = EXC_CTX;
         try { call_guest(&cc, h); } catch (ExcReturn&) {}
     }
-    if (ev & (1u << 6)) {             // DVD (DI) -> Interrupt 21
+    if ((ev & (1u << 6)) && di_service()) {             // DVD (DI) -> Interrupt 21
         { static int dn = 0; if (dn++ < 60) fprintf(stderr, "[DI-IRQ] zugestellt (ie=%d)\n", (int)g_ie); }
         uint32_t table = g_mem.read32((g_ar_r13 ? g_ar_r13 : 0x803777E0) - 0x4cf8);
         uint32_t h = table ? g_mem.read32(table + 21 * 4) : 0;
@@ -158,6 +160,13 @@ void pump_events(PPCContext* ctx, bool idle = false) {
             if (cb) { PPCContext cc = c; cc.r[3] = g_retrace; try { call_guest(&cc, cb); } catch (ExcReturn&) {} }
         }
         try { c.r[3] = VI_QUEUE; ta::func_801E9778(&c, &g_mem); } catch (ExcReturn&) {}
+    }
+    // Zeitgeber (OSSetAlarm): auf der Konsole der Decrementer-Interrupt. Geprüft wird bei jedem Ereignis, also spätestens beim nächsten VBlank.
+    for (int guard = 0; guard < 8; guard++) {
+        uint32_t al = g_mem.read32((g_ar_r13 ? g_ar_r13 : 0x803777E0) - 0x4d28);   // Kopf der nach Zeit sortierten Liste
+        if (!al || (int64_t)((uint64_t)g_mem.read32(al + 8) << 32 | g_mem.read32(al + 12)) > (int64_t)gcs_timebase()) break;
+        PPCContext cc = c; cc.r[3] = 8; cc.r[4] = EXC_CTX;
+        try { call_guest(&cc, 0x801E2AC8); } catch (ExcReturn&) {}
     }
     g_mem.write32(CUR_CTX, saved_ctx);
     g_in_pump = false;

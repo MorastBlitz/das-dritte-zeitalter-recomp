@@ -4,6 +4,7 @@
 use crate::canvas::{Canvas, Fonts, Image};
 use crate::present::{Presenter, FILTERS};
 use crate::sysstat::{self, Sample};
+use crate::discs;
 use gilrs::{Axis, Button, EventType, Gilrs};
 use minifb::{Key, KeyRepeat, Window, WindowOptions};
 use std::sync::atomic::Ordering;
@@ -355,9 +356,7 @@ pub(crate) fn script_pad(n: u64, skip_intro: bool) -> u64 {
 }
 
 fn compute_pad(win: &Window, st: &Settings, gilrs: &Option<Gilrs>) -> u64 {
-    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let n = N.fetch_add(1, Ordering::Relaxed);
-    let mut b = script_pad(n, st.skip_intro);
+    let mut b = script_pad(crate::VBLANKS.load(Ordering::Relaxed), st.skip_intro);   // die Fensterschleife selbst läuft öfter als 60-mal pro Sekunde
     let k = |i: usize| win.is_key_down(st.kb[i]);
     for i in 0..NBTN { if k(i) { b |= ACTIONS[i].2; } }
     let ax = |neg: bool, pos: bool| -> i32 { if neg { -100 } else if pos { 100 } else { 0 } };
@@ -468,6 +467,7 @@ pub fn window_loop(done: &dyn Fn() -> bool) {
     let mut nav_done = u32::MAX;
     let shot_at: u32 = std::env::var("GC_UISHOT_AT").ok().and_then(|v| v.parse().ok()).unwrap_or(90);
     let mut stats = Stats::new();
+    let (mut disc_asked, mut disc_a) = (false, true);
     while win.is_open() && !done() {
         let mut newf = false;
         if let Some(fr) = crate::pop_frame() {
@@ -511,12 +511,20 @@ pub fn window_loop(done: &dyn Fn() -> bool) {
             refit = menu.update(&win, &nav, pad_btn, &mut st, &gp);
             crate::PAD.store(0x0000_0000_8080_8080_0000, Ordering::Relaxed);
         } else {
-            crate::PAD.store(compute_pad(&win, &st, &gp.gilrs), Ordering::Relaxed);
+            let pad = compute_pad(&win, &st, &gp.gilrs);
+            crate::PAD.store(pad, Ordering::Relaxed);
+            // Disc-Wechsel ohne bekannte Datei: einmal von selbst fragen, nach dem Abbrechen erst wieder auf A
+            if discs::wanted().is_some() {
+                let a = pad & 0x0100 != 0;
+                if !disc_asked || (a && !disc_a) { discs::ask_wanted(); disc_asked = true; }
+                disc_a = a;
+            } else { disc_asked = false; }
         }
         let (w, h, resized) = out.resize();
         // Menüebene nur neu zeichnen, wenn sich ihr Inhalt geändert hat
         if !menu.open && hint > 0 && newf { hint -= 1; }
-        let mut key = format!("{w}x{h}|{}", hint > 0);
+        let note = match discs::wanted() { Some(n) => format!("Disc {} fehlt. A-Taste: Datei auswählen", n + 1), None if hint > 0 => "F1: Einstellungen".into(), None => String::new() };
+        let mut key = format!("{w}x{h}|{note}");
         let show = st.stats > 0 && !menu.open;
         sysstat::set_active(st.stats >= 2);
         let load = if show && st.stats >= 2 { sysstat::latest() } else { None };
@@ -528,7 +536,7 @@ pub fn window_loop(done: &dyn Fn() -> bool) {
             if c.w != w || c.h != h { c = Canvas::new(w, h); }   // neue Größe: auch die Textur ist leer
             let old = c.clear();
             if menu.open { menu.draw(&mut c, &mut fonts, &st, &gp, &covers); }
-            else if hint > 0 { let u = unit(&c); c.rect(10.0 * u, h as f32 - 40.0 * u, 160.0 * u, 30.0 * u, 7.0 * u, 0x000000, 0.5); c.text(&mut fonts, 20.0 * u, h as f32 - 25.0 * u, "F1: Einstellungen", 15.0 * u, false, 0xD0D8F0); }
+            else if !note.is_empty() { let u = unit(&c); let tw = fonts.width(&note, 15.0 * u, false); c.rect(10.0 * u, h as f32 - 40.0 * u, tw + 20.0 * u, 30.0 * u, 7.0 * u, 0x000000, 0.5); c.text(&mut fonts, 20.0 * u, h as f32 - 25.0 * u, &note, 15.0 * u, false, 0xD0D8F0); }
             if show { stats.draw(&mut c, &mut fonts, st.stats, &load); }
             let n = c.used; out.set_overlay(&c.px, [old[0].min(n[0]), old[1].min(n[1]), old[2].max(n[2]), old[3].max(n[3])]); shown = key;
         }

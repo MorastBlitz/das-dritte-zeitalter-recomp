@@ -4,6 +4,7 @@
 use std::ffi::c_char;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::{atomic::{AtomicI32, Ordering::Relaxed}, Mutex};
 
 const GAME: &[u8; 6] = b"G3AD69";
 
@@ -52,23 +53,33 @@ fn assign(d: &mut Discs, files: &[PathBuf]) -> Vec<String> {
 }
 
 /// Text im Dateidialog, je nachdem, was noch fehlt
-fn prompt(d: &Discs, note: &str) -> String {
+fn prompt(d: &Discs, note: &str, running: bool) -> String {
     let t = match (&d[0], &d[1]) {
         (None, None) => "Bitte Disc 1 und Disc 2 von „Das dritte Zeitalter“ auswählen (Befehlstaste: beide markieren)",
         (None, _) => "Bitte Disc 1 von „Das dritte Zeitalter“ auswählen",
+        _ if running => "Das Spiel geht auf Disc 2 weiter. Bitte Disc 2 von „Das dritte Zeitalter“ auswählen",
         _ => "Bitte Disc 2 von „Das dritte Zeitalter“ auswählen (Abbrechen: ohne Disc 2 starten)",
     };
     if note.is_empty() { t.into() } else { format!("{note}\n{t}") }
 }
 
+/// Dateidialog zeigen. GC_DISCPICK="<Datei>;<Datei>" gibt die Antworten der Reihe nach vor, leer = Abbrechen (Testhilfe).
+fn pick(dlg: rfd::FileDialog) -> Option<Vec<PathBuf>> {
+    static N: AtomicI32 = AtomicI32::new(0);
+    let Ok(v) = std::env::var("GC_DISCPICK") else { return dlg.pick_files() };
+    let a = v.split(';').nth(N.fetch_add(1, Relaxed) as usize).unwrap_or("").to_string();
+    eprintln!("[DISC] Dialogantwort: {}", if a.is_empty() { "Abbrechen" } else { &a });
+    (!a.is_empty()).then(|| vec![a.into()])
+}
+
 /// Beide Discs aus der ini oder per Dialog. Abbrechen ohne Disc 1 beendet; Disc 2 darf fehlen, dann wird beim nächsten Start wieder gefragt.
-fn locate(ini: &Path) -> Discs {
+fn locate(ini: &Path, running: bool) -> Discs {
     let mut d = load(ini);
     let mut note = String::new();
     while d.iter().any(|x| x.is_none()) {
-        let mut dlg = rfd::FileDialog::new().set_title(prompt(&d, &note)).add_filter("GameCube-Disc-Image", &["iso", "gcm", "ISO", "GCM"]);
+        let mut dlg = rfd::FileDialog::new().set_title(prompt(&d, &note, running)).add_filter("GameCube-Disc-Image", &["iso", "gcm", "ISO", "GCM"]);
         if let Some(dir) = d.iter().flatten().next().and_then(|p| p.parent()).map(PathBuf::from).or_else(|| std::env::current_dir().ok()) { dlg = dlg.set_directory(dir); }
-        let Some(files) = dlg.pick_files() else { break };
+        let Some(files) = pick(dlg) else { break };
         note = assign(&mut d, &files).join("\n");
         save(ini, &d);
     }
@@ -78,14 +89,46 @@ fn locate(ini: &Path) -> Discs {
 /// Schreibt die Pfade beider Discs (leer = nicht vorhanden). Liefert 0, wenn Disc 1 fehlt. Muss auf dem Hauptthread laufen.
 #[no_mangle]
 pub unsafe extern "C" fn gcdisc_locate(d1: *mut c_char, d2: *mut c_char, cap: usize) -> i32 {
-    let ini = std::env::var_os("GC_DISCS").map(PathBuf::from)   // Testhilfe
-        .unwrap_or_else(|| default_ini(Path::new(&std::env::var_os("HOME").unwrap_or_default()), Path::new(".")));
-    let d = locate(&ini);
-    for (p, out) in d.iter().zip([d1, d2]) {
-        let s = p.as_ref().map(|p| p.display().to_string()).unwrap_or_default(); let n = s.len().min(cap - 1);
-        std::ptr::copy_nonoverlapping(s.as_ptr() as *const c_char, out, n); *out.add(n) = 0;
-    }
-    d[0].is_some() as i32
+    let d = locate(&ini(), false);
+    for (p, out) in d.iter().zip([d1, d2]) { put(p, out, cap); }
+    let ok = d[0].is_some();
+    *KNOWN.lock().unwrap() = Some(d);
+    ok as i32
+}
+fn ini() -> PathBuf {
+    std::env::var_os("GC_DISCS").map(PathBuf::from)   // Testhilfe
+        .unwrap_or_else(|| default_ini(Path::new(&std::env::var_os("HOME").unwrap_or_default()), Path::new(".")))
+}
+unsafe fn put(p: &Option<PathBuf>, out: *mut c_char, cap: usize) {
+    let s = p.as_ref().map(|p| p.display().to_string()).unwrap_or_default(); let n = s.len().min(cap - 1);
+    std::ptr::copy_nonoverlapping(s.as_ptr() as *const c_char, out, n); *out.add(n) = 0;
+}
+
+// ---- Disc-Wechsel im laufenden Spiel
+static KNOWN: Mutex<Option<Discs>> = Mutex::new(None);
+static WANT: AtomicI32 = AtomicI32::new(-1);
+
+/// Pfad der Disc `n` (0 oder 1), falls bekannt und lesbar
+#[no_mangle]
+pub unsafe extern "C" fn gcdisc_path(n: i32, out: *mut c_char, cap: usize) -> i32 {
+    let mut k = KNOWN.lock().unwrap(); let n = n as usize & 1;
+    let p = k.get_or_insert_with(|| load(&ini()))[n].clone().filter(|p| identify(p) == Ok(n));
+    put(&p, out, cap);
+    p.is_some() as i32
+}
+/// Das Spiel wartet auf Disc `n`, deren Datei fehlt: Das Fenster fragt danach.
+#[no_mangle]
+pub extern "C" fn gcdisc_want(n: i32) { WANT.store(n, Relaxed); }
+
+/// Nummer (0 oder 1) der Disc, auf die das Spiel wartet
+pub fn wanted() -> Option<usize> { usize::try_from(WANT.load(Relaxed)).ok() }
+
+/// Datei der gewünschten Disc erfragen (Hauptthread) und dem Laufwerk melden
+pub fn ask_wanted() {
+    let Some(n) = wanted() else { return };
+    let d = locate(&ini(), true); let ok = d[n].is_some();
+    *KNOWN.lock().unwrap() = Some(d);
+    if ok { WANT.store(-1, Relaxed); crate::gcs_post_event(6); }
 }
 
 #[cfg(test)]
@@ -118,9 +161,9 @@ mod tests {
     #[test]
     fn prompt_names_the_missing_disc() {
         let x = || Some(PathBuf::from("x"));
-        assert!(prompt(&[None, None], "").contains("Disc 1 und Disc 2"));
-        assert!(prompt(&[None, x()], "").starts_with("Bitte Disc 1 von"));
-        assert!(prompt(&[x(), None], "Fehler.").starts_with("Fehler.\nBitte Disc 2 von"));
+        assert!(prompt(&[None, None], "", false).contains("Disc 1 und Disc 2"));
+        assert!(prompt(&[None, x()], "", false).starts_with("Bitte Disc 1 von"));
+        assert!(prompt(&[x(), None], "Fehler.", false).starts_with("Fehler.\nBitte Disc 2 von"));
     }
     #[test]
     fn old_ini_moves_to_user_directory() {
