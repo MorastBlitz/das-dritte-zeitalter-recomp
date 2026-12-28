@@ -70,6 +70,34 @@ impl Canvas {
             self.blend(x0 + xx, y0 + yy, q(s[0]) << 16 | q(s[1]) << 8 | q(s[2]), 1.0);
         } }
     }
+    /// Deckendes Bild mit Maßstab `k` ab (ox, oy), am Rand der Fläche abgeschnitten. Bikubisch (Catmull-Rom), erst waagerecht, dann senkrecht;
+    /// schnell genug, um das Bild bei voller Fenstergröße flüssig zu verschieben.
+    pub fn image_zoom(&mut self, ox: f32, oy: f32, k: f32, im: &Image) {
+        use rayon::prelude::*;
+        let span = |o: f32, n: usize, max: usize| ((o.round().max(0.0) as usize).min(max), ((o + n as f32 * k).round().max(0.0) as usize).min(max));
+        let ((x0, x1), (y0, y1)) = (span(ox, im.w, self.w), span(oy, im.h, self.h)); if x0 >= x1 || y0 >= y1 { return; }
+        // Je Zielpunkt vier Quellpunkte mit Gewichten
+        let taps = |a: usize, b: usize, o: f32, n: usize| -> Vec<([usize; 4], [f32; 4])> { (a..b).map(|p| {
+            let s = (p as f32 + 0.5 - o) / k - 0.5; let i = s.floor(); let t = s - i;
+            (std::array::from_fn(|j| (i as i32 + j as i32 - 1).clamp(0, n as i32 - 1) as usize),
+             [((2.0 - t) * t - 1.0) * t * 0.5, ((3.0 * t - 5.0) * t * t + 2.0) * 0.5, ((4.0 - 3.0 * t) * t + 1.0) * t * 0.5, (t - 1.0) * t * t * 0.5])
+        }).collect() };
+        let (tx, ty) = (taps(x0, x1, ox, im.w), taps(y0, y1, oy, im.h)); let n = (x1 - x0) * 3;
+        let (r0, r1) = ty.iter().flat_map(|t| t.0).fold((usize::MAX, 0), |(a, b), r| (a.min(r), b.max(r)));
+        let mut rows = vec![0f32; (r1 - r0 + 1) * n];
+        rows.par_chunks_mut(n).enumerate().for_each(|(r, out)| {
+            let src = &im.px[(r0 + r) * im.w * 3..][..im.w * 3];
+            for (o, (i, g)) in out.chunks_exact_mut(3).zip(&tx) { for c in 0..3 { o[c] = (0..4).map(|j| src[i[j] * 3 + c] as f32 * g[j]).sum(); } }
+        });
+        self.px.par_chunks_mut(self.w * 4).skip(y0).zip(&ty).for_each(|(line, (i, g))| {
+            let r: [&[f32]; 4] = std::array::from_fn(|j| &rows[(i[j] - r0) * n..][..n]);
+            for (x, o) in line[x0 * 4..x1 * 4].chunks_exact_mut(4).enumerate() {
+                for c in 0..3 { let q = x * 3 + c; o[c] = (r[0][q] * g[0] + r[1][q] * g[1] + r[2][q] * g[2] + r[3][q] * g[3] + 0.5) as u8; }
+                o[3] = 255;
+            }
+        });
+        let u = &mut self.used; *u = [u[0].min(x0), u[1].min(y0), u[2].max(x1), u[3].max(y1)];
+    }
     /// Text, senkrecht um `cy` zentriert
     pub fn text(&mut self, f: &mut Fonts, x: f32, cy: f32, t: &str, px: f32, bold: bool, col: u32) {
         let base = (cy + px * 0.355).round(); let mut pen = x;   // Versalhöhe rund 0,71 em
@@ -100,6 +128,14 @@ impl Image {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn zoomed_image_is_cut_at_the_window_and_exact_at_full_size() {
+        let im = Image { px: (0..8 * 6 * 3).map(|i| (i * 7 % 251) as u8).collect(), w: 8, h: 6 };
+        let mut c = Canvas::new(5, 4); c.image_zoom(-2.0, -1.0, 1.0, &im);     // Ausschnitt ab Bildpunkt (2, 1)
+        for y in 0..4 { for x in 0..5 { let (i, j) = ((y * 5 + x) * 4, ((y + 1) * 8 + x + 2) * 3); assert_eq!((&c.px[i..i + 3], c.px[i + 3]), (&im.px[j..j + 3], 255), "{x},{y}"); } }
+        let mut c = Canvas::new(40, 30); c.image_zoom(4.0, 3.0, 3.0, &im);     // kleiner als das Fenster: daneben bleibt es leer
+        assert_eq!(c.used, [4, 3, 28, 21]); assert_eq!(c.px[3], 0); assert_eq!(c.px[(3 * 40 + 4) * 4 + 3], 255);
+    }
     #[test]
     fn clear_erases_exactly_the_used_area() {
         let mut c = Canvas::new(20, 10);

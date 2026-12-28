@@ -133,7 +133,7 @@ enum Page { Main, Display, Keys, Pad, Card, Cover }
 
 struct Item { label: String, value: String, adj: bool }
 
-struct Menu { open: bool, page: Page, cur: usize, capture: bool, armed: bool, msg: String }   // armed: Zurücksetzen wartet auf Bestätigung
+struct Menu { open: bool, page: Page, cur: usize, capture: bool, armed: bool, msg: String, cover: CoverView }   // armed: Zurücksetzen wartet auf Bestätigung
 
 enum Nav { None, Up, Down, Left, Right, Ok, Back }
 
@@ -146,6 +146,9 @@ impl Gp {
 }
 
 fn aspect_name(a: u8) -> &'static str { ["4:3", "16:9 (Breitbild)", "Fenster füllen"][a as usize] }
+
+fn card_path() -> std::path::PathBuf { std::env::var_os("GC_MEMCARD").unwrap_or("memcard_A.raw".into()).into() }
+fn slot_name(n: usize) -> String { format!("memcard_slot{n}.raw") }
 
 /// Womit das Programm neu gestartet wird: die App über macOS (kommt so in den Vordergrund), ein loses Programm direkt
 fn relaunch_command(exe: &std::path::Path, args: &[String]) -> (std::path::PathBuf, Vec<String>) {
@@ -171,6 +174,19 @@ impl Menu {
         self.armed = true; self.msg = "Ungespeichertes geht verloren: noch einmal drücken".into();
         false
     }
+    /// Speicherkartenseite: 0–2 sichern, 3–5 wiederherstellen. Fragt nach, bevor etwas ersetzt wird; `true` = wiederhergestellt, jetzt neu starten.
+    fn card_pressed(&mut self, i: usize, dir: &std::path::Path, card: &std::path::Path) -> bool {
+        let n = i % 3 + 1; let slot = dir.join(slot_name(n)); let sure = std::mem::take(&mut self.armed);
+        if i >= 3 && !slot.exists() { self.msg = format!("Slot {n} ist leer."); return false; }
+        if !sure && slot.exists() {
+            self.armed = true;
+            self.msg = if i < 3 { format!("Slot {n} überschreiben? Dann noch einmal drücken") } else { "Karte ersetzen und neu starten? Dann noch einmal drücken".into() };
+            return false;
+        }
+        let r = if i < 3 { crate::card::backup(card, &slot) } else { crate::card::restore(card, &slot, &dir.join("memcard_vor_wiederherstellung.raw")) };
+        let ok = r.is_ok(); self.msg = match r { Ok(()) if i < 3 => format!("Gesichert in Slot {n}."), Ok(()) => "Wiederhergestellt.".into(), Err(e) => e };
+        ok && i >= 3
+    }
     fn items(&self, st: &Settings, gp: &Gp) -> (String, Vec<Item>) {
         let go = |t: &str| Item { label: t.into(), value: String::new(), adj: false };
         let val = |t: &str, v: String| Item { label: t.into(), value: v, adj: false };
@@ -181,10 +197,10 @@ impl Menu {
                 go("Auf Standard zurücksetzen"), go("Menü schließen"), go("Konsole zurücksetzen"), go("Spiel beenden")]),
             Page::Card => {
                 let mut v = Vec::new();
-                for i in 1..=3 { v.push(val(&format!("Sichern in Slot {i}"), if std::path::Path::new(&format!("memcard_slot{i}.raw")).exists() { "belegt" } else { "leer" }.into())); }
-                for i in 1..=3 { v.push(go(&format!("Wiederherstellen aus Slot {i}"))); }
-                v.push(go("Zurück"));
-                ("Speicherkarte".into(), v)
+                let at = |p: std::path::PathBuf| crate::card::saved_at(&p).map(crate::card::date);
+                for t in ["Sichern in", "Wiederherstellen aus"] { for i in 1..=3 { v.push(val(&format!("{t} Slot {i}"), at(slot_name(i).into()).unwrap_or("leer".into()))); } }
+                v.push(go("Im Finder zeigen")); v.push(go("Zurück"));
+                (match at(card_path()) { Some(d) => format!("Speicherkarte (Stand: {d})"), None => "Speicherkarte".into() }, v)
             }
             Page::Display => ("Bild, Ton und Start".into(), vec![
                 adj("Seitenverhältnis", aspect_name(st.aspect).into()), adj("Fenstergröße", format!("{}x", st.scale)), adj("Auflösung des Spiels", format!("{}x ({} × {})", st.res, 640 * st.res as u32, 480 * st.res as u32)),
@@ -238,8 +254,7 @@ impl Menu {
                     (Page::Main, 2) if matches!(nav, Nav::Ok) => { self.page = Page::Keys; self.cur = 0; }
                     (Page::Main, 3) if matches!(nav, Nav::Ok) => { self.page = Page::Pad; self.cur = 0; }
                     (Page::Main, 4) if matches!(nav, Nav::Ok) => { self.page = Page::Card; self.cur = 0; self.msg.clear(); }
-                    (Page::Main, 5) if matches!(nav, Nav::Ok) => { self.page = Page::Cover; self.cur = 0; }
-                    (Page::Cover, _) if matches!(nav, Nav::Ok) => { self.page = Page::Main; self.cur = 5; }
+                    (Page::Main, 5) if matches!(nav, Nav::Ok) => { self.page = Page::Cover; self.cur = 0; self.cover = CoverView::new(); }
                     (Page::Main, 6) if matches!(nav, Nav::Ok) => { let d = Settings::default(); st.kb = d.kb; st.pad = d.pad; st.deadzone = d.deadzone; st.sens = d.sens; st.stats = d.stats; st.save(); self.msg = "Belegung und Sticks sind zurückgesetzt.".into(); }
                     (Page::Main, 7) if matches!(nav, Nav::Ok) => self.open = false,
                     (Page::Main, 8) if matches!(nav, Nav::Ok) => { if self.reset_pressed(crate::save::state()) { if let Err(e) = reset_console() { self.msg = format!("Neustart fehlgeschlagen: {e}"); } } }
@@ -256,16 +271,16 @@ impl Menu {
                     (Page::Display, 9) => st.full = !st.full,   // das Fenster folgt in window_loop
                     (Page::Display, 10) if matches!(nav, Nav::Ok) => { self.page = Page::Main; self.cur = 1; }
                     (Page::Card, i) if i < 6 && matches!(nav, Nav::Ok) => {
-                        let src = std::env::var("GC_MEMCARD").unwrap_or_else(|_| "memcard_A.raw".into());
-                        let slot = format!("memcard_slot{}.raw", i % 3 + 1);
-                        let (from, to) = if i < 3 { (src.clone(), slot) } else { (slot, src.clone()) };
-                        self.msg = match std::fs::copy(&from, &to) {
-                            Ok(_) if i < 3 => format!("Gesichert in Slot {}.", i + 1),
-                            Ok(_) => "Wiederhergestellt. Gilt nach „Konsole zurücksetzen“.".to_string(),
-                            Err(_) => "Fehlgeschlagen (Slot leer?).".to_string(),
-                        };
+                        if crate::save::state() == crate::save::Save::Busy { self.armed = false; self.msg = "Es wird gerade gespeichert, bitte kurz warten.".into(); }
+                        else if self.card_pressed(i, std::path::Path::new(""), &card_path()) {
+                            if reset_console().is_err() { self.msg = "Wiederhergestellt. Bitte das Programm beenden und neu starten.".into(); }
+                        }
                     }
-                    (Page::Card, 6) if matches!(nav, Nav::Ok) => { self.page = Page::Main; self.cur = 4; }
+                    (Page::Card, 6) if matches!(nav, Nav::Ok) => {
+                        let ok = std::process::Command::new("/usr/bin/open").arg("-R").arg(card_path()).status().is_ok_and(|s| s.success());
+                        if !ok { self.msg = "Der Finder ließ sich nicht öffnen.".into(); }
+                    }
+                    (Page::Card, 7) if matches!(nav, Nav::Ok) => { self.page = Page::Main; self.cur = 4; }
                     (Page::Keys, i) if i < ACTIONS.len() && matches!(nav, Nav::Ok) => self.capture = true,
                     (Page::Keys, i) if i == ACTIONS.len() && matches!(nav, Nav::Ok) => { self.page = Page::Main; self.cur = 2; }
                     (Page::Pad, i) if i < NBTN && matches!(nav, Nav::Ok) => self.capture = true,
@@ -327,6 +342,15 @@ impl Menu {
     /// Vorder- und Rückseite der Hülle nebeneinander
     fn draw_cover(&self, c: &mut Canvas, f: &mut Fonts, covers: &[Image]) {
         let u = unit(c); let (w, h) = (c.w as f32, c.h as f32); let pad = 26.0 * u;
+        if let (1.., Some(im)) = (self.cover.zoom, covers.get(self.cover.sel)) {
+            let mut v = CoverView { sel: 0, zoom: self.cover.zoom, at: self.cover.at };
+            let [x, y, k] = v.place([w, h], [im.w as f32, im.h as f32], [0.0; 2]);
+            c.rect(0.0, 0.0, w, h, 1.0, 0x05070C, 1.0); c.image_zoom(x, y, k, im);
+            let t = if v.zoom < 4 { format!("Eingabe/A: Zoom {}x   ·   Pfeile/Stick: bewegen   ·   Esc/B: Übersicht", v.zoom + 1) } else { "Eingabe/A: ganzes Bild   ·   Pfeile/Stick: bewegen   ·   Esc/B: Übersicht".into() };
+            let tw = f.width(&t, 14.0 * u, false); let x = (w - tw) / 2.0;
+            c.rect(x - 12.0 * u, h - 40.0 * u, tw + 24.0 * u, 28.0 * u, 7.0 * u, 0x000000, 0.7); c.text(f, x, h - 26.0 * u, &t, 14.0 * u, false, 0xD0D8F0);
+            return;
+        }
         let ih = (560.0 * u).min(h - 130.0 * u); let ws: Vec<f32> = covers.iter().map(|i| ih * i.w as f32 / i.h as f32).collect();
         let k = ((w - 24.0 * u - pad * (covers.len() + 1) as f32) / ws.iter().sum::<f32>().max(1.0)).min(1.0); let ih = if covers.is_empty() { 40.0 * u } else { ih * k };
         let bw = (ws.iter().sum::<f32>() * k + pad * (covers.len() + 1) as f32).max(560.0 * u); let bh = ih + pad + 44.0 * u;
@@ -334,9 +358,39 @@ impl Menu {
         c.rect(0.0, 0.0, w, h, 0.0, 0x000000, 0.6);
         c.rect(bx, by, bw, bh, 14.0 * u, 0x10141F, 1.0);
         let mut x = bx + pad;
-        for (im, iw) in covers.iter().zip(&ws) { picture(c, x, by + pad, iw * k, ih, u, im); x += iw * k + pad; }
+        for (i, (im, iw)) in covers.iter().zip(&ws).enumerate() {
+            if i == self.cover.sel { c.rect(x - 5.0 * u, by + pad - 5.0 * u, iw * k + 10.0 * u, ih + 10.0 * u, 5.0 * u, 0xF2D48A, 1.0); }
+            picture(c, x, by + pad, iw * k, ih, u, im); x += iw * k + pad; }
         if covers.is_empty() { c.text(f, bx + pad, by + pad + ih / 2.0, "Keine Bilder gefunden (cover/front.png und cover/back.png)", 16.0 * u, false, 0xD8DEEC); }
-        c.text(f, bx + pad, by + bh - 21.0 * u, "Eingabe/A oder Esc/B: zurück", 14.0 * u, false, 0x8490AE);
+        c.text(f, bx + pad, by + bh - 21.0 * u, "Links/rechts: wählen   ·   Eingabe/A: vergrößern   ·   Esc/B: zurück", 14.0 * u, false, 0x8490AE);
+    }
+}
+
+/// Coverseite: Übersicht (zoom 0) oder ein Bild vergrößert; zoom 1 = ganzes Bild im Fenster. `at` = Bildmitte im Fenster, 0..1.
+struct CoverView { sel: usize, zoom: u32, at: [f32; 2] }
+impl CoverView {
+    fn new() -> CoverView { CoverView { sel: 0, zoom: 0, at: [0.5; 2] } }
+    /// Eingabe verarbeiten; `true` = zurück ins Menü
+    fn nav(&mut self, nav: &Nav, count: usize) -> bool {
+        match (nav, self.zoom) {
+            (Nav::Back, 0) => return true,
+            (Nav::Ok, 0) if count == 0 => return true,
+            (Nav::Back, _) => self.zoom = 0,
+            (Nav::Ok, z) => { if z == 0 { self.at = [0.5; 2]; } self.zoom = z % 4 + 1; }
+            (Nav::Left | Nav::Right, 0) if count > 0 => self.sel = (self.sel + 1) % count,
+            _ => {}
+        }
+        false
+    }
+    /// Um `by` (in Fensterhöhen) verschieben. Liefert linke obere Ecke und Maßstab; der Bildrand bleibt am Fensterrand stehen.
+    fn place(&mut self, win: [f32; 2], im: [f32; 2], by: [f32; 2]) -> [f32; 3] {
+        let k = (win[0] / im[0]).min(win[1] / im[1]) * self.zoom.max(1) as f32; let mut o = [0.0, 0.0, k];
+        for i in 0..2 {
+            let size = im[i] * k; let half = win[i] / 2.0 / size;
+            self.at[i] = if half >= 0.5 { 0.5 } else { (self.at[i] + by[i] * win[1] / size).clamp(half, 1.0 - half) };
+            o[i] = win[i] / 2.0 - self.at[i] * size;
+        }
+        o
     }
 }
 
@@ -442,6 +496,18 @@ fn compute_pad(win: &Window, st: &Settings, gilrs: &Option<Gilrs>) -> u64 {
     }
     let c = |v: i32| (128 + v.clamp(-100, 100)) as u64;
     (b ^ (c(sx) << 16) ^ (c(sy) << 24)) | (c(cx) << 32) | (c(cy) << 40) | (lv << 48) | (rv << 56)
+}
+
+/// Richtung zum Verschieben, je Achse -1..1 (rechts und unten positiv)
+fn pan_input(win: &Window, gilrs: &Option<Gilrs>, deadzone: u8) -> [f32; 2] {
+    let ax = |neg: bool, pos: bool| pos as i32 as f32 - neg as i32 as f32;
+    let mut d = [ax(win.is_key_down(Key::Left), win.is_key_down(Key::Right)), ax(win.is_key_down(Key::Up), win.is_key_down(Key::Down))];
+    if let Some((_, g)) = gilrs.as_ref().and_then(|g| g.gamepads().find(|(_, g)| g.is_connected())) {
+        let dz = deadzone as f32 / 100.0; let v = |a: Axis| { let v = g.value(a); if v.abs() < dz { 0.0 } else { (v.abs() - dz) / (1.0 - dz) * v.signum() } };
+        d[0] += v(Axis::LeftStickX) + ax(g.is_pressed(Button::DPadLeft), g.is_pressed(Button::DPadRight));
+        d[1] += -v(Axis::LeftStickY) + ax(g.is_pressed(Button::DPadUp), g.is_pressed(Button::DPadDown));
+    }
+    d.map(|v| v.clamp(-1.0, 1.0))
 }
 
 struct Stats { t0: std::time::Instant, frames0: u64, win0: u32, game_fps: f32, win_fps: f32, ms: f32 }
@@ -564,7 +630,7 @@ pub fn window_loop(done: &dyn Fn() -> bool) {
         (d[d.len() - w * h * 3..].chunks_exact(3).map(|p| (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32).collect::<Vec<u32>>(), w as u32, h as u32)
     });
     if let Some((t, w, h)) = &test_img { out.set_pixels(t, *w, *h); }
-    let mut menu = Menu { open: false, page: Page::Main, cur: 0, capture: false, armed: false, msg: String::new() };
+    let mut menu = Menu { open: false, page: Page::Main, cur: 0, capture: false, armed: false, msg: String::new(), cover: CoverView::new() };
     let mut hint = 360u32;
     if let Ok(v) = std::env::var("GC_MENU") { menu.open = true; menu.page = match v.as_str() { "1" => Page::Display, "2" => Page::Keys, "3" => Page::Pad, "4" => Page::Card, "5" => Page::Cover, _ => Page::Main }; }
     let mut frames = 0u32;
@@ -575,6 +641,7 @@ pub fn window_loop(done: &dyn Fn() -> bool) {
     let mut stats = Stats::new();
     let (mut disc_asked, mut disc_a) = (false, true);
     let mut held = false;
+    let mut pan_t = std::time::Instant::now();
     let (mut full, t0) = (FullSync::new(), std::time::Instant::now());
     while win.is_open() && !done() {
         let mut newf = false;
@@ -618,7 +685,8 @@ pub fn window_loop(done: &dyn Fn() -> bool) {
             let nav = match nav_script.iter().find(|(f, _)| *f == frames && nav_done != frames) {
                 Some((_, c)) => { nav_done = frames; match c.as_str() { "u" => Nav::Up, "d" => Nav::Down, "l" => Nav::Left, "r" => Nav::Right, "o" => Nav::Ok, "b" => Nav::Back, _ => Nav::None } }
                 None => nav };
-            refit = menu.update(&win, &nav, pad_btn, &mut st, &gp);
+            if menu.page == Page::Cover { if menu.cover.nav(&nav, covers.len()) { menu.page = Page::Main; menu.cur = 5; } }
+            else { refit = menu.update(&win, &nav, pad_btn, &mut st, &gp); }
             crate::PAD.store(0x0000_0000_8080_8080_0000, Ordering::Relaxed);
             held = true;
         } else {
@@ -643,6 +711,12 @@ pub fn window_loop(done: &dyn Fn() -> bool) {
             }
         }
         let (w, h, resized) = out.resize();
+        // Vergrößertes Cover: gehaltene Pfeiltasten, Steuerkreuz und linker Stick verschieben es gleichmäßig
+        let dt = pan_t.elapsed().as_secs_f32().min(0.1); pan_t = std::time::Instant::now();
+        if let (true, Page::Cover, 1.., Some(im)) = (menu.open, menu.page, menu.cover.zoom, covers.get(menu.cover.sel)) {
+            let d = pan_input(&win, &gp.gilrs, st.deadzone).map(|v| v * dt * 1.1);
+            menu.cover.place([w as f32, h as f32], [im.w as f32, im.h as f32], d);
+        }
         // Menüebene nur neu zeichnen, wenn sich ihr Inhalt geändert hat
         if !menu.open && hint > 0 && newf { hint -= 1; }
         let note = match discs::wanted() { Some(n) => format!("Disc {} fehlt. A-Taste: Datei auswählen", n + 1), None if hint > 0 => if gp.name().is_some() { "F1 oder Select: Einstellungen   F3: Vollbild".into() } else { "F1: Einstellungen   F3: Vollbild".into() }, None => String::new() };
@@ -653,7 +727,7 @@ pub fn window_loop(done: &dyn Fn() -> bool) {
         sysstat::set_active(st.stats >= 2);
         let load = if show && st.stats >= 2 { sysstat::latest() } else { None };
         if show { key += &format!("{:?}{:?}", stats.lines(st.stats, &load), load.as_ref().filter(|_| st.stats >= 3).map(|s| &s.cores)); }
-        if menu.open { key += &format!("|{}|{}|{}|{}|", menu.page as u8, menu.cur, menu.capture, menu.msg); for i in menu.items(&st, &gp).1 { key += &i.label; key += &i.value; } }
+        if menu.open { key += &format!("|{}|{}|{}|{}|", menu.page as u8, menu.cur, menu.capture, menu.msg); for i in menu.items(&st, &gp).1 { key += &i.label; key += &i.value; } let v = &menu.cover; key += &format!("{}{}{:?}", v.sel, v.zoom, v.at); }
         let dirty = key != shown;
         if !newf && !resized && !dirty { win.update(); std::thread::sleep(std::time::Duration::from_micros(1000)); continue; }
         if dirty {
@@ -676,7 +750,7 @@ pub fn window_loop(done: &dyn Fn() -> bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn menu() -> Menu { Menu { open: true, page: Page::Main, cur: 0, capture: false, armed: false, msg: String::new() } }
+    fn menu() -> Menu { Menu { open: true, page: Page::Main, cur: 0, capture: false, armed: false, msg: String::new(), cover: CoverView::new() } }
 
     #[test]
     fn select_and_home_open_the_menu_unless_used_in_game() {
@@ -685,10 +759,45 @@ mod tests {
         st.pad[0] = Button::Select; assert!(!opens_menu(Button::Select, &st));
     }
     #[test]
+    fn cover_zoom_steps_in_and_out() {
+        let mut v = CoverView::new();
+        assert!(!v.nav(&Nav::Right, 2)); assert_eq!((v.sel, v.zoom), (1, 0));      // Rückseite gewählt
+        for z in [1, 2, 3, 4, 1] { assert!(!v.nav(&Nav::Ok, 2)); assert_eq!((v.sel, v.zoom), (1, z)); }
+        v.nav(&Nav::Left, 2); assert_eq!(v.sel, 1);                                // vergrößert bewegen die Pfeile das Bild
+        assert!(!v.nav(&Nav::Back, 2)); assert_eq!(v.zoom, 0);
+        assert!(v.nav(&Nav::Back, 2));                                             // aus der Übersicht zurück ins Menü
+        assert!(CoverView::new().nav(&Nav::Ok, 0));                                // ohne Bilder gibt es nichts zu vergrößern
+    }
+    #[test]
+    fn zoomed_cover_stays_in_the_window() {
+        let (win, im) = ([1600.0, 1000.0], [500.0, 800.0]);
+        let mut v = CoverView { sel: 0, zoom: 1, at: [0.5; 2] };
+        assert_eq!(v.place(win, im, [0.0; 2]), [487.5, 0.0, 1.25]);                // passt genau in die Höhe, seitlich mittig
+        v.zoom = 4; let [x, y, k] = v.place(win, im, [-99.0, -99.0]);
+        assert_eq!([x, y, k], [0.0, 0.0, 5.0]);                                    // linke obere Ecke
+        let [x, y, _] = v.place(win, im, [99.0, 99.0]); assert_eq!([x, y], [1600.0 - 2500.0, 1000.0 - 4000.0]);
+        v.zoom = 1; assert_eq!(v.place(win, im, [1.0, 1.0]), [487.5, 0.0, 1.25]);
+    }
+    #[test]
     fn reset_needs_a_second_press() {
         let mut m = menu();
         assert!(!m.reset_pressed(crate::save::Save::Ready)); assert!(m.msg.contains("noch einmal"), "{}", m.msg);
         assert!(m.reset_pressed(crate::save::Save::Ready));
+    }
+    #[test]
+    fn occupied_slot_and_restore_ask_first() {
+        let d = std::env::temp_dir().join(format!("gcs_slots_{}", std::process::id())); let _ = std::fs::remove_dir_all(&d); std::fs::create_dir_all(&d).unwrap();
+        let card = d.join("memcard_A.raw"); let first = |n: &str| std::fs::read(d.join(n)).unwrap()[0];
+        let put = |v: u8| { std::fs::write(&card, vec![v; crate::card::SIZE]).unwrap(); std::fs::File::options().write(true).open(&card).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60)).unwrap(); };
+        let mut m = menu(); m.page = Page::Card; put(5);
+        assert!(!m.card_pressed(4, &d, &card)); assert!(m.msg.contains("leer") && !m.armed, "{}", m.msg);
+        assert!(!m.card_pressed(1, &d, &card)); assert_eq!(first("memcard_slot2.raw"), 5);            // leerer Slot: sofort
+        put(6);
+        assert!(!m.card_pressed(1, &d, &card)); assert!(m.msg.contains("noch einmal"), "{}", m.msg); assert_eq!(first("memcard_slot2.raw"), 5);
+        assert!(!m.card_pressed(1, &d, &card)); assert!(!m.armed); assert_eq!(first("memcard_slot2.raw"), 6);
+        put(7);
+        assert!(!m.card_pressed(4, &d, &card)); assert!(m.msg.contains("noch einmal"), "{}", m.msg); assert_eq!(first("memcard_A.raw"), 7);
+        assert!(m.card_pressed(4, &d, &card)); assert_eq!(first("memcard_A.raw"), 6);                 // jetzt Neustart
     }
     #[test]
     fn reset_waits_for_running_save() {
