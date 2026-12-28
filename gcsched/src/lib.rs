@@ -10,6 +10,7 @@ pub mod audio;
 pub mod canvas;
 pub mod discs;
 pub mod present;
+pub mod save;
 pub mod sysstat;
 pub mod gx;
 pub mod ui;
@@ -218,7 +219,7 @@ pub extern "C" fn gcs_run_main(f: extern "C" fn()) {
             if tend.is_some_and(|e| gf >= e) && !TURBO_OFF.swap(true, Ordering::Relaxed) { eprintln!("[TURBO] aus"); }
             if let Some(r) = res { if tend.is_none_or(|e| gf >= e) { RES.store(r, Ordering::Relaxed); } }
             let step = if by_frame { gf } else { (t0.elapsed().as_secs_f64() * 60.0) as u64 };
-            PAD.store(ui::script_pad(step, true) | 0x0000_8080_8080_0000, Ordering::Relaxed);
+            PAD.store(ui::script_pad(step, true) ^ 0x0000_8080_8080_0000, Ordering::Relaxed);
             std::thread::sleep(Duration::from_millis(2));
         }
         return;

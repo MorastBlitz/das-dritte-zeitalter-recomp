@@ -8,6 +8,8 @@ use std::sync::Arc;
 use crate::gx::gpu::OutTex;
 use crate::ui::Settings;
 
+/// Fernsehgehäuse; die Nummern stehen so in settings.ini und in bezel.wgsl
+pub const CASES: [&str; 4] = ["Aus", "Holz (70er)", "Silber (um 2000)", "Elben"];
 pub const FILTERS: [&str; 4] = ["Aus (weich)", "Scharfe Pixel", "Röhre, fein", "Röhre, kräftig"];
 const FMT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
 const RGBA: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -63,11 +65,13 @@ fn area(uv: vec2<f32>) -> vec3<f32> {
 // Wölbung des Glases: Bildschirmlage 0..1 -> Lage im Bild, -1..1
 fn warp(uv: vec2<f32>) -> vec2<f32> {
     let c = uv * 2.0 - 1.0;
-    return c * (1.0 + c.yx * c.yx * select(vec2<f32>(0.012, 0.018), vec2<f32>(0.028, 0.040), u.mode == 3u));
+    var k = select(vec2<f32>(0.012, 0.018), vec2<f32>(0.028, 0.040), u.mode == 3u);
+    if (u.frame == 2u) { k = select(vec2<f32>(0.0, 0.005), vec2<f32>(0.002, 0.011), u.mode == 3u); }   // Streifenröhre: senkrecht gerade, fast flach
+    return c * (1.0 + c.yx * c.yx * k);
 }
 // Abstand zum Rand der Röhre in Bildschirmpixeln (innen negativ); mit Gehäuse sind die Ecken rund
 fn tube(pos: vec2<f32>) -> f32 {
-    let half = u.rect.zw * 0.5; let r = u.rect.w * select(0.0, 0.055, u.frame == 1u);
+    let half = u.rect.zw * 0.5; var k = array<f32, 4>(0.0, 0.055, 0.016, 0.085); let r = u.rect.w * k[u.frame & 3u];
     let q = abs(warp((pos - u.rect.xy) / u.rect.zw)) * half - half + r;
     return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - r;
 }
@@ -118,7 +122,7 @@ fn crt(uv0: vec2<f32>, px: vec2<f32>, strong: bool) -> vec3<f32> {
             default: { c = tap(uv); }
         }
     }
-    if (u.frame == 1u) {
+    if (u.frame > 0u) {
         let d = tube(pos.xy);
         if (d > -1.0) {
             // Gehäuse; die Blende spiegelt das Licht des Bildrands
@@ -161,13 +165,13 @@ fn pixel_size(view: *mut c_void) -> (u32, u32) {
 fn base_size(st: &Settings) -> (f64, f64) {
     // GC_WINSIZE=<B>x<H>: feste Fenstergröße in Punkten (Testhilfe, z. B. für Vollbildformate)
     if let Some(v) = std::env::var("GC_WINSIZE").ok().and_then(|v| { let (a, b) = v.split_once('x')?; Some((a.parse().ok()?, b.parse().ok()?)) }) { return v; }
-    match st.aspect { 1 => (854.0, 480.0), 0 if st.frame && st.filter >= 2 => (768.0, 480.0), _ => (640.0, 480.0) }
+    match st.aspect { 1 => (854.0, 480.0), 0 if st.frame > 0 && st.filter >= 2 => (768.0, 480.0), _ => (640.0, 480.0) }
 }
 
 /// Lage des Spielbilds im Fenster und ob das Fernsehgehäuse gezeichnet wird (nur 4:3, Röhrenfilter und Platz an den Seiten)
 fn layout(w: u32, h: u32, st: &Settings) -> ([f32; 4], bool) {
     let (w, h) = (w as f32, h as f32);
-    let frame = st.frame && st.filter >= 2 && st.aspect == 0 && w / h > 1.42;
+    let frame = st.frame > 0 && st.filter >= 2 && st.aspect == 0 && w / h > 1.42;
     let a = match st.aspect { 0 => 4.0 / 3.0, 1 => 16.0 / 9.0, _ => w / h };
     let ah = if frame { h * 0.94 } else { h };
     let (rw, rh) = if w / ah > a { ((ah * a).round(), ah.round()) } else { (w, (w / a).round()) };
@@ -177,7 +181,7 @@ fn layout(w: u32, h: u32, st: &Settings) -> ([f32; 4], bool) {
 pub struct Presenter {
     view: *mut c_void, surface: wgpu::Surface<'static>, device: wgpu::Device, queue: wgpu::Queue, cfg: wgpu::SurfaceConfiguration,
     pipe: wgpu::RenderPipeline, bez_pipe: wgpu::RenderPipeline, beam_pipe: wgpu::RenderPipeline, halo_pipe: wgpu::RenderPipeline, bgl: wgpu::BindGroupLayout, pre_bgl: wgpu::BindGroupLayout, ubuf: wgpu::Buffer, samp: wgpu::Sampler,
-    img: Arc<wgpu::Texture>, ovl: wgpu::Texture, bez: wgpu::Texture, bez_key: (u32, u32, u8, bool), beam: wgpu::Texture, halo: wgpu::Texture, bind: wgpu::BindGroup, pre_bind: wgpu::BindGroup,
+    img: Arc<wgpu::Texture>, ovl: wgpu::Texture, bez: wgpu::Texture, bez_key: (u32, u32, u8, u8), beam: wgpu::Texture, halo: wgpu::Texture, bind: wgpu::BindGroup, pre_bind: wgpu::BindGroup,
     frame: Option<Arc<OutTex>>, shared: Vec<(u64, Arc<wgpu::Texture>)>,
 }
 
@@ -217,7 +221,7 @@ impl Presenter {
         let img = Arc::new(texture(&device, 640, 480, RGBA)); let ovl = texture(&device, w, h, RGBA); let bez = texture(&device, 1, 1, RGBA);
         let (beam, halo) = (texture(&device, BEAM_W, lines(st.filter), LINEAR), texture(&device, HALO.0, HALO.1, LINEAR));
         let bind = bind(&device, &bgl, &ubuf, &samp, &[(1, &img), (2, &ovl), (4, &bez), (5, &beam), (6, &halo)]); let pre_bind = self::bind(&device, &pre_bgl, &ubuf, &samp, &[(1, &img)]);
-        Ok(Presenter { view, surface, device, queue, cfg, pipe, bez_pipe, beam_pipe, halo_pipe, bgl, pre_bgl, ubuf, samp, img, ovl, bez, bez_key: (0, 0, 0, false), beam, halo, bind, pre_bind, frame: None, shared: Vec::new() })
+        Ok(Presenter { view, surface, device, queue, cfg, pipe, bez_pipe, beam_pipe, halo_pipe, bgl, pre_bgl, ubuf, samp, img, ovl, bez, bez_key: (0, 0, 0, 0), beam, halo, bind, pre_bind, frame: None, shared: Vec::new() })
     }
 
     fn rebind(&mut self) {
@@ -308,11 +312,11 @@ impl Presenter {
         let (r, frame) = layout(w, h, st);
         let mut b = [0u8; 48];
         for (i, v) in r.iter().enumerate() { b[4 * i..4 * i + 4].copy_from_slice(&v.to_le_bytes()); }
-        for (i, v) in [st.filter as u32, frame as u32, w, h].iter().enumerate() { b[16 + 4 * i..20 + 4 * i].copy_from_slice(&v.to_le_bytes()); }
+        for (i, v) in [st.filter as u32, if frame { st.frame as u32 } else { 0 }, w, h].iter().enumerate() { b[16 + 4 * i..20 + 4 * i].copy_from_slice(&v.to_le_bytes()); }
         b[32..36].copy_from_slice(&(st.scan as f32 / 100.0).to_le_bytes());
         self.queue.write_buffer(&self.ubuf, 0, &b);
         if st.filter >= 2 && self.beam.height() != lines(st.filter) { self.beam = texture(&self.device, BEAM_W, lines(st.filter), LINEAR); self.rebind(); }
-        let key = (w, h, st.filter, true);
+        let key = (w, h, st.filter, st.frame);
         if !frame || self.bez_key == key { return; }
         self.bez_key = key;
         self.bez = texture(&self.device, w, h, RGBA);

@@ -19,6 +19,7 @@ static void guest_main() {
 }
 
 namespace gcrecomp { void gc_watch_init(); }
+void save_install();
 bool di_insert(const char* path);
 extern "C" int gcdisc_locate(char* disc1, char* disc2, size_t cap);
 
@@ -72,6 +73,7 @@ int main(int argc, char** argv) {
 
     fprintf(stderr, "[chk] fst@mount %08X %08X\n", g_mem.read32(0x81600000), g_mem.read32(0x81600008));
     register_recompiled_functions(g_func_table);
+    save_install();
     printf("[*] %zu Funktionen registriert\n", g_func_table.table.size());
 
     if (argc > 3 && !strcmp(argv[3], "--run")) {

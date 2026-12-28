@@ -2,7 +2,7 @@
 //! Das Menü liegt als eigene Ebene in Fensterauflösung über dem Bild (canvas.rs, present.rs), die Einstellungen in `settings.ini`.
 
 use crate::canvas::{Canvas, Fonts, Image};
-use crate::present::{Presenter, FILTERS};
+use crate::present::{Presenter, CASES, FILTERS};
 use crate::sysstat::{self, Sample};
 use crate::discs;
 use gilrs::{Axis, Button, EventType, Gilrs};
@@ -54,7 +54,7 @@ pub struct Settings {
     pub filter: u8,   // Index in present::FILTERS
     pub res: u8,      // interne Auflösung, 1..4 mal 640x480
     pub scan: u8,     // Stärke der Bildzeilen beim Röhrenfilter in Prozent
-    pub frame: bool,  // Fernsehgehäuse um das Bild (Röhrenfilter, 4:3)
+    pub frame: u8,  // Fernsehgehäuse um das Bild, 0 = aus (CASES; nur Röhrenfilter und 4:3)
     pub sens: [u8; 2], // Empfindlichkeit linker Stick / C-Stick in Prozent
     pub kb: Vec<Key>,
     pub pad: Vec<Button>,
@@ -64,7 +64,7 @@ impl Settings {
     pub fn default() -> Settings {
         use Key::*;
         Settings {
-            aspect: 0, scale: 1, deadzone: 15, skip_intro: false, stats: 0, volume: 100, filter: 0, res: 3, scan: 70, frame: true, sens: [100; 2],
+            aspect: 0, scale: 1, deadzone: 15, skip_intro: false, stats: 0, volume: 100, filter: 0, res: 3, scan: 70, frame: 1, sens: [100; 2],
             kb: vec![X, Z, S, A, Enter, W, Q, E, I, K, J, L, Up, Down, Left, Right, T, G, F, H],
             pad: vec![Button::South, Button::West, Button::East, Button::North, Button::Start, Button::RightTrigger,
                       Button::LeftTrigger2, Button::RightTrigger2, Button::DPadUp, Button::DPadDown, Button::DPadLeft, Button::DPadRight],
@@ -85,7 +85,7 @@ impl Settings {
                     "filter" => s.filter = v.parse().unwrap_or(0).min(FILTERS.len() as u8 - 1),
                     "res" => s.res = v.parse().unwrap_or(3).clamp(1, 4),
                     "scan" => s.scan = v.parse().unwrap_or(70).min(100),
-                    "frame" => s.frame = v == "1",
+                    "frame" => s.frame = v.parse::<u8>().unwrap_or(1).min(CASES.len() as u8 - 1),
                     "sens_stick" => s.sens[0] = v.parse().unwrap_or(100).clamp(50, 200),
                     "sens_cstick" => s.sens[1] = v.parse().unwrap_or(100).clamp(50, 200),
                     "volume" => s.volume = v.parse().unwrap_or(100).min(100),
@@ -151,7 +151,7 @@ impl Menu {
         let adj = |t: &str, v: String| Item { label: t.into(), value: v, adj: true };
         let onoff = |b: bool| if b { "An".to_string() } else { "Aus".to_string() };
         match self.page {
-            Page::Main => ("Einstellungen".into(), vec![go("Bild, Ton und Start"), go("Tastaturbelegung"), go("Controller"), go("Speicherkarte"), go("Spielhülle ansehen"),
+            Page::Main => ("Einstellungen".into(), vec![val("Jetzt speichern", crate::save::state().text().into()), go("Bild, Ton und Start"), go("Tastaturbelegung"), go("Controller"), go("Speicherkarte"), go("Spielhülle ansehen"),
                 go("Auf Standard zurücksetzen"), go("Menü schließen"), go("Spiel beenden")]),
             Page::Card => {
                 let mut v = Vec::new();
@@ -162,7 +162,7 @@ impl Menu {
             }
             Page::Display => ("Bild, Ton und Start".into(), vec![
                 adj("Seitenverhältnis", aspect_name(st.aspect).into()), adj("Fenstergröße", format!("{}x", st.scale)), adj("Auflösung des Spiels", format!("{}x ({} × {})", st.res, 640 * st.res as u32, 480 * st.res as u32)),
-                adj("Bildfilter", FILTERS[st.filter as usize].into()), adj("Bildzeilen (bei Röhre)", format!("{} %", st.scan)), adj("Fernsehgehäuse (bei Röhre und 4:3)", onoff(st.frame)),
+                adj("Bildfilter", FILTERS[st.filter as usize].into()), adj("Bildzeilen (bei Röhre)", format!("{} %", st.scan)), adj("Fernsehgehäuse (bei Röhre und 4:3)", CASES[st.frame as usize].into()),
                 adj("Lautstärke", format!("{} %", st.volume)), adj("Intro überspringen", onoff(st.skip_intro)), adj("Leistungsanzeige (F2)", STATS[st.stats as usize].into()), go("Zurück")]),
             Page::Cover => ("Der Herr der Ringe: Das dritte Zeitalter".into(), vec![go("Zurück")]),
             Page::Keys => {
@@ -207,25 +207,26 @@ impl Menu {
             Nav::Left | Nav::Right | Nav::Ok => {
                 let dir: i32 = if matches!(nav, Nav::Left) { -1 } else { 1 };
                 match (self.page, self.cur) {
-                    (Page::Main, 0) if matches!(nav, Nav::Ok) => { self.page = Page::Display; self.cur = 0; }
-                    (Page::Main, 1) if matches!(nav, Nav::Ok) => { self.page = Page::Keys; self.cur = 0; }
-                    (Page::Main, 2) if matches!(nav, Nav::Ok) => { self.page = Page::Pad; self.cur = 0; }
-                    (Page::Main, 3) if matches!(nav, Nav::Ok) => { self.page = Page::Card; self.cur = 0; self.msg.clear(); }
-                    (Page::Main, 4) if matches!(nav, Nav::Ok) => { self.page = Page::Cover; self.cur = 0; }
-                    (Page::Cover, _) if matches!(nav, Nav::Ok) => { self.page = Page::Main; self.cur = 4; }
-                    (Page::Main, 5) if matches!(nav, Nav::Ok) => { let d = Settings::default(); st.kb = d.kb; st.pad = d.pad; st.deadzone = d.deadzone; st.sens = d.sens; st.stats = d.stats; st.save(); self.msg = "Belegung und Sticks sind zurückgesetzt.".into(); }
-                    (Page::Main, 6) if matches!(nav, Nav::Ok) => self.open = false,
-                    (Page::Main, 7) if matches!(nav, Nav::Ok) => std::process::exit(0),
+                    (Page::Main, 0) if matches!(nav, Nav::Ok) => { if crate::save::request() { self.open = false; } }
+                    (Page::Main, 1) if matches!(nav, Nav::Ok) => { self.page = Page::Display; self.cur = 0; }
+                    (Page::Main, 2) if matches!(nav, Nav::Ok) => { self.page = Page::Keys; self.cur = 0; }
+                    (Page::Main, 3) if matches!(nav, Nav::Ok) => { self.page = Page::Pad; self.cur = 0; }
+                    (Page::Main, 4) if matches!(nav, Nav::Ok) => { self.page = Page::Card; self.cur = 0; self.msg.clear(); }
+                    (Page::Main, 5) if matches!(nav, Nav::Ok) => { self.page = Page::Cover; self.cur = 0; }
+                    (Page::Cover, _) if matches!(nav, Nav::Ok) => { self.page = Page::Main; self.cur = 5; }
+                    (Page::Main, 6) if matches!(nav, Nav::Ok) => { let d = Settings::default(); st.kb = d.kb; st.pad = d.pad; st.deadzone = d.deadzone; st.sens = d.sens; st.stats = d.stats; st.save(); self.msg = "Belegung und Sticks sind zurückgesetzt.".into(); }
+                    (Page::Main, 7) if matches!(nav, Nav::Ok) => self.open = false,
+                    (Page::Main, 8) if matches!(nav, Nav::Ok) => std::process::exit(0),
                     (Page::Display, 0) => { st.aspect = ((st.aspect as i32 + dir).rem_euclid(3)) as u8; st.save(); refit = true; }
                     (Page::Display, 1) => { st.scale = if st.scale == 1 { 2 } else { 1 }; st.save(); refit = true; }
                     (Page::Display, 2) => { st.res = (st.res as i32 + dir).clamp(1, 4) as u8; st.save(); crate::RES.store(st.res as u32, Ordering::Relaxed); }
                     (Page::Display, 3) => { st.filter = (st.filter as i32 + dir).rem_euclid(FILTERS.len() as i32) as u8; st.save(); refit = true; }
                     (Page::Display, 4) => { st.scan = (st.scan as i32 + 10 * dir).clamp(0, 100) as u8; st.save(); }
-                    (Page::Display, 5) => { st.frame = !st.frame; st.save(); refit = true; }
+                    (Page::Display, 5) => { st.frame = (st.frame as i32 + dir).rem_euclid(CASES.len() as i32) as u8; st.save(); refit = true; }
                     (Page::Display, 6) => { st.volume = (st.volume as i32 + 10 * dir).clamp(0, 100) as u8; st.save(); crate::audio::VOLUME.store(st.volume as u32, Ordering::Relaxed); }
                     (Page::Display, 7) => { st.skip_intro = !st.skip_intro; st.save(); }
                     (Page::Display, 8) => { st.stats = (st.stats as i32 + dir).rem_euclid(STATS.len() as i32) as u8; st.save(); }
-                    (Page::Display, 9) if matches!(nav, Nav::Ok) => { self.page = Page::Main; self.cur = 0; }
+                    (Page::Display, 9) if matches!(nav, Nav::Ok) => { self.page = Page::Main; self.cur = 1; }
                     (Page::Card, i) if i < 6 && matches!(nav, Nav::Ok) => {
                         let src = std::env::var("GC_MEMCARD").unwrap_or_else(|_| "memcard_A.raw".into());
                         let slot = format!("memcard_slot{}.raw", i % 3 + 1);
@@ -236,13 +237,13 @@ impl Menu {
                             Err(_) => "Fehlgeschlagen (Slot leer?).".to_string(),
                         };
                     }
-                    (Page::Card, 6) if matches!(nav, Nav::Ok) => { self.page = Page::Main; self.cur = 3; }
+                    (Page::Card, 6) if matches!(nav, Nav::Ok) => { self.page = Page::Main; self.cur = 4; }
                     (Page::Keys, i) if i < ACTIONS.len() && matches!(nav, Nav::Ok) => self.capture = true,
-                    (Page::Keys, i) if i == ACTIONS.len() && matches!(nav, Nav::Ok) => { self.page = Page::Main; self.cur = 1; }
+                    (Page::Keys, i) if i == ACTIONS.len() && matches!(nav, Nav::Ok) => { self.page = Page::Main; self.cur = 2; }
                     (Page::Pad, i) if i < NBTN && matches!(nav, Nav::Ok) => self.capture = true,
                     (Page::Pad, i) if i == NBTN || i == NBTN + 1 => { let v = &mut st.sens[i - NBTN]; *v = (*v as i32 + dir * 10).clamp(50, 200) as u8; st.save(); }
                     (Page::Pad, i) if i == NBTN + 2 => { st.deadzone = (st.deadzone as i32 + dir * 5).clamp(0, 50) as u8; st.save(); }
-                    (Page::Pad, i) if i == NBTN + 3 && matches!(nav, Nav::Ok) => { self.page = Page::Main; self.cur = 2; }
+                    (Page::Pad, i) if i == NBTN + 3 && matches!(nav, Nav::Ok) => { self.page = Page::Main; self.cur = 3; }
                     _ => {}
                 }
             }
@@ -345,6 +346,13 @@ pub(crate) fn script_pad(n: u64, skip_intro: bool) -> u64 {
             Some((f.trim().parse().ok()?, bit))
         }).collect()).unwrap_or_default());
         for (f, bit) in sc { if n >= *f && n < *f + 6 { b |= *bit; } }
+        // GC_STICK="<Bild>:<x>:<y>:<Dauer>,...": Analogstick, -100..100
+        static STICK: OnceLock<Vec<[i64; 4]>> = OnceLock::new();
+        for [f, x, y, d] in STICK.get_or_init(|| std::env::var("GC_STICK").ok().map(|v| v.split(',').filter_map(|e| {
+            let p: Vec<i64> = e.split(':').filter_map(|x| x.trim().parse().ok()).collect(); p.try_into().ok()
+        }).collect()).unwrap_or_default()) {
+            if (n as i64) >= *f && (n as i64) < f + d { b |= ((128 + x) as u64 ^ 0x80) << 16 | ((128 + y) as u64 ^ 0x80) << 24; }   // XOR: Ruhelage 0x80 kommt beim Aufrufer dazu
+        }
     }
     if b & 0x40 != 0 { b |= 0xFF << 48; } if b & 0x20 != 0 { b |= 0xFF << 56; }   // Schultertasten auch analog
     if skip_intro && n >= 300 && n < 2400 && n % 40 < 6 { b |= 0x1000; }
@@ -380,7 +388,7 @@ fn compute_pad(win: &Window, st: &Settings, gilrs: &Option<Gilrs>) -> u64 {
         }
     }
     let c = |v: i32| (128 + v.clamp(-100, 100)) as u64;
-    b | (c(sx) << 16) | (c(sy) << 24) | (c(cx) << 32) | (c(cy) << 40) | (lv << 48) | (rv << 56)
+    (b ^ (c(sx) << 16) ^ (c(sy) << 24)) | (c(cx) << 32) | (c(cy) << 40) | (lv << 48) | (rv << 56)
 }
 
 struct Stats { t0: std::time::Instant, frames0: u64, win0: u32, game_fps: f32, win_fps: f32, ms: f32 }
@@ -468,6 +476,7 @@ pub fn window_loop(done: &dyn Fn() -> bool) {
     let shot_at: u32 = std::env::var("GC_UISHOT_AT").ok().and_then(|v| v.parse().ok()).unwrap_or(90);
     let mut stats = Stats::new();
     let (mut disc_asked, mut disc_a) = (false, true);
+    let mut held = false;
     while win.is_open() && !done() {
         let mut newf = false;
         if let Some(fr) = crate::pop_frame() {
@@ -493,6 +502,7 @@ pub fn window_loop(done: &dyn Fn() -> bool) {
         if win.is_key_pressed(Key::F1, KeyRepeat::No) { toggle = true; }
         if win.is_key_pressed(Key::F2, KeyRepeat::No) { st.stats = (st.stats + 1) % STATS.len() as u8; st.save(); }
         stats.update(frames);
+        if nav_script.iter().any(|(f, c)| *f == frames && c == "m") { toggle = true; }
         if toggle { menu.open = !menu.open; menu.capture = false; menu.page = Page::Main; menu.cur = 0; }
         let mut refit = false;
         if menu.open {
@@ -510,8 +520,11 @@ pub fn window_loop(done: &dyn Fn() -> bool) {
                 None => nav };
             refit = menu.update(&win, &nav, pad_btn, &mut st, &gp);
             crate::PAD.store(0x0000_0000_8080_8080_0000, Ordering::Relaxed);
+            held = true;
         } else {
-            let pad = compute_pad(&win, &st, &gp.gilrs);
+            let mut pad = compute_pad(&win, &st, &gp.gilrs);
+            // Die Taste, die das Menü geschlossen hat, soll nicht noch im Spiel ankommen
+            if held { if pad & 0xFFFF != 0 { pad = 0x0000_0000_8080_8080_0000; } else { held = false; } }
             crate::PAD.store(pad, Ordering::Relaxed);
             // Disc-Wechsel ohne bekannte Datei: einmal von selbst fragen, nach dem Abbrechen erst wieder auf A
             if discs::wanted().is_some() {
