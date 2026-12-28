@@ -1,5 +1,5 @@
 //! Spielt mit GC_FIFOCAP mitgeschnittene Frames ab: Zeit pro Frame und Bildvergleich gegen eine Referenz.
-//!   cargo run --release --example gxbench -- [-n 60] [--prof] [--scale 1..4] [--save DIR] [--ref DIR] a.gxf b.gxf ...
+//!   cargo run --release --example gxbench -- [-n 60] [--prof] [--scale 1..4] [--hd 1|2] [--save DIR] [--ref DIR] a.gxf b.gxf ...
 use gcsched::gx::{capture::Replay, PROF, PROF_ON};
 use std::sync::atomic::Ordering::Relaxed;
 
@@ -11,6 +11,7 @@ fn main() {
             "-n" => n = it.next().unwrap().parse().unwrap(),
             "--prof" => PROF_ON.store(true, Relaxed),   // Aufschlüsselung; kostet selbst Zeit
             "--scale" => gcsched::RES.store(it.next().unwrap().parse().unwrap(), Relaxed),
+            "--hd" => gcsched::hd::MODE.store(it.next().unwrap().parse().unwrap(), Relaxed),   // Ordner GC_HDDIR, Modell GC_HDMODEL
             "--save" => save = it.next(), "--ref" => refd = it.next(),
             _ => files.push(a),
         }
@@ -20,6 +21,7 @@ fn main() {
     for f in &files {
         let mut r = Replay::open(f).unwrap();
         for _ in 0..5 { r.run(); }   // Shader, Texturen, Caches aufwärmen
+        if gcsched::hd::MODE.load(Relaxed) > 0 { let (n, b, t) = r.wait_hd(); println!("{:<24} {n} HD-Texturen, {} MB, nach {t:.1} s", "", b >> 20); }
         for p in &PROF { p.store(0, Relaxed); }
         // Nach jedem Durchlauf auf die GPU warten: `run` ist damit reine CPU-Zeit, der Rest das Nachlaufen der GPU
         let mut g = vec![];

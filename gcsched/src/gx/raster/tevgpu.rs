@@ -73,7 +73,7 @@ struct U { regs: array<vec4<f32>,4>, konst: array<vec4<f32>,4>, su: array<vec4<f
                 let tcv = format!("in.tc{}", c);
                 let su = format!("u.su[{}].{}", c / 2, if c % 2 == 0 { "xy" } else { "zw" });
                 let ts = format!("u.tsz[{}].{}", st.map / 2, if st.map % 2 == 0 { "xy" } else { "zw" });
-                w.push_str(&format!("    let tx = textureSampleLevel(t{m}, s{m}, {tc} * {su} / {ts}, 0.0).{sw};\n", m = st.map, tc = tcv, su = su, ts = ts, sw = sw(((st.a >> 2) & 3) as usize)));
+                w.push_str(&format!("    let tx = textureSample(t{m}, s{m}, {tc} * {su} / {ts}).{sw};\n", m = st.map, tc = tcv, su = su, ts = ts, sw = sw(((st.a >> 2) & 3) as usize)));
             } else { w.push_str("    let tx = vec4<f32>(0.0);\n"); }
             let texc = "tx.xyz"; let texa = "tx.w";
             if st.ras_chan <= 1 { w.push_str(&format!("    let rs = in.col.{};\n", sw((st.a & 3) as usize))); } else { w.push_str("    let rs = vec4<f32>(0.0);\n"); }

@@ -1,6 +1,7 @@
 //! GPU-Backend (wgpu/Metal): zeichnet die bereits transformierten Dreiecke in einen EFB (Rgba8 + Depth32F).
 //! TEV-Konfigurationen werden zu WGSL-Fragment-Shadern übersetzt und pro Konfiguration gecacht.
 
+use crate::hd;
 use super::raster::{Tex, TevSetup};
 #[derive(Default, Clone, Copy)]
 pub struct FxHasher(u64);
@@ -29,7 +30,15 @@ struct PipeKey { tev: u64, blend: u32, zmode: u32, cull: u32, ntc: u32 }
 
 struct Cmd { key: PipeKey, tex: [u32; 8], samp: [u8; 8], uoff: u64, istart: u32, icount: u32, scissor: [u32; 4] }
 
-struct TexEntry { _tex: wgpu::Texture, view: wgpu::TextureView, w: u32, h: u32, last_use: u64 }
+struct TexEntry { _tex: wgpu::Texture, view: wgpu::TextureView, w: u32, h: u32, last_use: u64, hd: u64 }   // hd = Bytes einer HD-Textur, sonst 0
+
+/// Stand der HD-Fassung: seit wann die Textur zu sehen ist, angemeldet (Kennung), fertig oder nicht vorgesehen
+enum Hd { Seen(u64), Asked(u64), Done, Never }
+struct Known { id: u32, _tex: Arc<Tex>, hd: Hd }   // _tex hält den Arc fest, sonst könnte seine Adresse (der Schlüssel) neu vergeben werden
+/// So viele Bilder muss eine Textur unverändert zu sehen sein, bevor sie hochgerechnet wird: Videobilder und Übergänge fallen durch
+const HD_WAIT: u64 = 30;
+/// Höchstens so viel wird pro Bild auf die GPU geladen (mindestens aber eine Textur)
+const HD_UPLOAD: u64 = 6 << 20;
 
 struct CopyEntry { addr: u32, w: u32, h: u32, fmt: u32, sig: u64, id: u32 }
 
@@ -73,7 +82,9 @@ pub struct Gpu {
     pipelines: HashMap<PipeKey, wgpu::RenderPipeline>,
     samplers: Vec<wgpu::Sampler>,
     textures: HashMap<u32, TexEntry>,
-    by_ptr: HashMap<usize, (u32, Arc<Tex>)>,
+    by_ptr: HashMap<usize, Known>,
+    hd_mode: u8,
+    hd_limit: u64,
     next_id: u32,
     binds: HashMap<([u32; 8], [u8; 8]), wgpu::BindGroup>,
     copies: Vec<CopyEntry>,
@@ -162,6 +173,12 @@ impl Gpu {
             samplers.push(device.create_sampler(&wgpu::SamplerDescriptor { address_mode_u: am(ws), address_mode_v: am(wt), address_mode_w: wgpu::AddressMode::ClampToEdge, mag_filter: f, min_filter: f, mipmap_filter: wgpu::FilterMode::Nearest, ..Default::default() }));
         } } }
 
+        // Dieselben noch einmal für HD-Texturen: mit Verkleinerungsstufen und anisotrop, damit schräge Flächen scharf bleiben
+        for ws in 0..3u32 { for wt in 0..3u32 {
+            let am = |w: u32| match w { 1 => wgpu::AddressMode::Repeat, 2 => wgpu::AddressMode::MirrorRepeat, _ => wgpu::AddressMode::ClampToEdge }; let l = wgpu::FilterMode::Linear;
+            samplers.push(device.create_sampler(&wgpu::SamplerDescriptor { address_mode_u: am(ws), address_mode_v: am(wt), mag_filter: l, min_filter: l, mipmap_filter: l, anisotropy_clamp: 8, ..Default::default() }));
+        } }
+
         // Vollbild-Pipeline (Präsentation und EFB->Textur)
         let full_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &[
             wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }, count: None },
@@ -179,7 +196,7 @@ impl Gpu {
             device, queue, efb_color_view, depth_view, bgl, pl, vbuf, ibuf, ubuf, last: None,
             verts: Vec::with_capacity(1 << 20), idx: Vec::with_capacity(1 << 18), uni: Vec::new(), cmds: Vec::new(),
             shader_src: HashMap::default(), shaders: HashMap::default(), pipelines: HashMap::default(), samplers,
-            textures: HashMap::default(), by_ptr: HashMap::default(), next_id: 1, binds: HashMap::default(), copies: Vec::new(),
+            textures: HashMap::default(), by_ptr: HashMap::default(), hd_mode: 0, hd_limit: hd_limit(), next_id: 1, binds: HashMap::default(), copies: Vec::new(),
             clear: Some(([0.0, 0.0, 0.0, 1.0], 1.0)), frame: 0,
             full_pl, full_bgl, full_ubuf, copy_ub, copy_bg: None, full_samp, copy_pipes: HashMap::default(), scale, outs: Vec::new(), pend: None, st_add: 0, st_cmds: 0, st_flush: 0, st_verts: 0, st_pipes: 0, st_binds: 0, t_flush: 0.0, t_wbuf: 0.0, t_present: 0.0, t_copy: 0.0,
         };
@@ -188,7 +205,7 @@ impl Gpu {
         g.queue.write_texture(wgpu::ImageCopyTexture { texture: &dummy, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All }, &[255, 255, 255, 255],
             wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(4), rows_per_image: Some(1) }, wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 });
         let view = dummy.create_view(&Default::default());
-        g.textures.insert(0, TexEntry { _tex: dummy, view, w: 1, h: 1, last_use: u64::MAX });
+        g.textures.insert(0, TexEntry { _tex: dummy, view, w: 1, h: 1, last_use: u64::MAX, hd: 0 });
         Some(g)
     }
 
@@ -213,18 +230,69 @@ impl Gpu {
         }
         let view = tex.create_view(&Default::default());
         let id = self.next_id; self.next_id += 1;
-        self.textures.insert(id, TexEntry { _tex: tex, view, w, h, last_use: self.frame });
+        self.textures.insert(id, TexEntry { _tex: tex, view, w, h, last_use: self.frame, hd: 0 });
         id
     }
 
     /// GPU-Textur für eine dekodierte Textur (wird pro Arc einmal hochgeladen).
-    pub fn texture_for(&mut self, t: &Arc<Tex>) -> u32 {
-        let key = Arc::as_ptr(t) as usize;
-        if let Some((id, _)) = self.by_ptr.get(&key) { let id = *id; if let Some(e) = self.textures.get_mut(&id) { e.last_use = self.frame; } return id; }
+    /// Das zweite Ergebnis sagt, ob es schon die HD-Fassung ist.
+    pub fn texture_for(&mut self, t: &Arc<Tex>) -> (u32, bool) {
+        let key = Arc::as_ptr(t) as usize; let frame = self.frame;
+        if let Some(k) = self.by_ptr.get_mut(&key) {
+            if let Some(e) = self.textures.get_mut(&k.id) { e.last_use = frame; }
+            if let (Hd::Seen(since), 1..) = (&k.hd, self.hd_mode) {
+                let age = frame.saturating_sub(*since);
+                if age == 2 || age >= HD_WAIT {   // was schon auf der Platte liegt, kommt sofort
+                    if !hd::worth(t) { k.hd = Hd::Never; }
+                    else { let id = hd::key(t); if age >= HD_WAIT || hd::on_disk(t, id) { hd::request(t, id); k.hd = Hd::Asked(id); } }
+                }
+            }
+            return (k.id, matches!(k.hd, Hd::Done));
+        }
         let id = self.new_texture(t.w as u32, t.h as u32, Some(bytes_of(&t.px)), false);
-        self.by_ptr.insert(key, (id, t.clone()));
-        id
+        self.by_ptr.insert(key, Known { id, _tex: t.clone(), hd: if t.still { Hd::Seen(frame) } else { Hd::Never } });
+        (id, false)
     }
+
+    /// Zwischen zwei Bildern: Einstellung übernehmen und fertige HD-Texturen gegen die Originale tauschen
+    fn hd_step(&mut self) {
+        let mode = hd::MODE.load(std::sync::atomic::Ordering::Relaxed);
+        if mode != self.hd_mode {
+            if self.hd_mode != 0 { hd::forget(); }
+            for k in self.by_ptr.values() { self.textures.remove(&k.id); }   // das nächste Bild lädt die Originale neu
+            self.by_ptr.clear(); self.binds.clear(); self.hd_mode = mode;
+        }
+        if mode == 0 { return; }
+        let mut sent = 0;
+        while sent < HD_UPLOAD {
+            let Some(r) = hd::take_ready() else { return };
+            let frame = self.frame; let mut waiting: Vec<usize> = self.by_ptr.iter().filter(|(_, k)| matches!(k.hd, Hd::Asked(x) if x == r.key)).map(|(p, _)| *p).collect();
+            let Some(p) = waiting.pop() else { continue };
+            for q in waiting { self.by_ptr.get_mut(&q).unwrap().hd = Hd::Seen(frame); }   // gleicher Inhalt an anderer Stelle: gleich noch einmal laden
+            // Wird der Grafikspeicher knapp, erst halb so groß, dann gar nicht mehr
+            let used: u64 = self.textures.values().map(|e| e.hd).sum();
+            let skip = (2 - mode as usize) + (used > self.hd_limit / 4 * 3) as usize;
+            if r.levels.len() <= skip || used > self.hd_limit { self.by_ptr.get_mut(&p).unwrap().hd = Hd::Seen(frame + 600); continue; }
+            let (id, n) = self.new_mipped(&r.levels[skip..]); sent += n;
+            let k = self.by_ptr.get_mut(&p).unwrap(); let old = std::mem::replace(&mut k.id, id); k.hd = Hd::Done;
+            self.textures.remove(&old); self.binds.retain(|(t, _), _| !t.contains(&old));
+        }
+    }
+
+    fn new_mipped(&mut self, levels: &[hd::Level]) -> (u32, u64) {
+        let (w, h, _) = levels[0];
+        let tex = self.device.create_texture(&wgpu::TextureDescriptor { label: None, size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 }, mip_level_count: levels.len() as u32, sample_count: 1,
+            dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Rgba8Unorm, usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST, view_formats: &[] });
+        for (l, (w, h, d)) in levels.iter().enumerate() {
+            self.queue.write_texture(wgpu::ImageCopyTexture { texture: &tex, mip_level: l as u32, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All }, d,
+                wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(*h) }, wgpu::Extent3d { width: *w, height: *h, depth_or_array_layers: 1 });
+        }
+        let view = tex.create_view(&Default::default()); let id = self.next_id; self.next_id += 1; let hd = levels.iter().map(|l| l.2.len() as u64).sum();
+        self.textures.insert(id, TexEntry { _tex: tex, view, w, h, last_use: self.frame, hd });
+        (id, hd)
+    }
+    /// Zahl und Bytes der HD-Texturen auf der GPU
+    pub fn hd_stats(&self) -> (usize, u64) { let v: Vec<u64> = self.textures.values().map(|e| e.hd).filter(|b| *b > 0).collect(); (v.len(), v.iter().sum()) }
 
     pub fn tex_dims(&self, id: u32) -> (u32, u32) { self.textures.get(&id).map(|e| (e.w, e.h)).unwrap_or((1, 1)) }
 
@@ -482,7 +550,7 @@ impl Gpu {
         }
         self.pend = Some((out, idx, read));
         if crate::gx_flag("GC_GPUSTAT") && self.frame % 60 == 0 { eprintln!("[GPU] pro Frame: Draws {} Cmds {} Flush {} Verts {} | Pipelines gesamt {} Binds gesamt {} Texturen {} | ms/Frame: flush {:.1} (davon write_buffer {:.1}) present-Wait {:.1}", self.st_add / 60, self.st_cmds / 60, self.st_flush / 60, self.st_verts / 60, self.pipelines.len(), self.binds.len(), self.textures.len(), self.t_flush * 1000.0 / 60.0, self.t_wbuf * 1000.0 / 60.0, self.t_present * 1000.0 / 60.0); self.t_flush = 0.0; self.t_wbuf = 0.0; self.t_present = 0.0; self.st_add = 0; self.st_cmds = 0; self.st_flush = 0; self.st_verts = 0; }
-        self.end_frame();
+        self.end_frame(); self.hd_step();
         let s = crate::RES.load(std::sync::atomic::Ordering::Relaxed).clamp(1, 4);
         if s != self.scale { self.set_scale(s); }
         fr
@@ -512,7 +580,7 @@ impl Gpu {
             let dead: Vec<u32> = self.textures.iter().filter(|(_, e)| e.last_use != u64::MAX && f.saturating_sub(e.last_use) > 240).map(|(k, _)| *k).collect();
             if !dead.is_empty() {
                 for k in &dead { self.textures.remove(k); }
-                self.by_ptr.retain(|_, (id, _)| !dead.contains(id));
+                self.by_ptr.retain(|_, k| !dead.contains(&k.id));
                 self.copies.retain(|c| !dead.contains(&c.id));
                 self.binds.clear();
             }
@@ -520,5 +588,11 @@ impl Gpu {
         }
     }
 
-    pub fn sampler_index(ws: u32, wt: u32, linear: bool) -> u8 { (ws.min(2) * 6 + wt.min(2) * 2 + linear as u32) as u8 }
+    pub fn sampler_index(ws: u32, wt: u32, linear: bool, hd: bool) -> u8 { let (s, t) = (ws.min(2), wt.min(2)); (if hd && linear { 18 + s * 3 + t } else { s * 6 + t * 2 + linear as u32 }) as u8 }
+}
+
+/// Obergrenze für HD-Texturen: ein Achtel des Arbeitsspeichers (den sich CPU und GPU teilen), 0,5 bis 3 GB
+fn hd_limit() -> u64 {
+    if let Some(m) = std::env::var("GC_HDLIMIT").ok().and_then(|v| v.parse::<u64>().ok()) { return m << 20; }   // Testhilfe, in MB
+    (crate::sysstat::ram_total() / 8).clamp(512 << 20, 3 << 30)
 }

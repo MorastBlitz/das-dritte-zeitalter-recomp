@@ -24,6 +24,9 @@ __pycache__/
 /cover/
 # Startanimation (urheberrechtlich geschützt)
 /startup/
+# Modell für HD-Texturen (umgewandelt nicht weitergeben) und seine Python-Umgebung, siehe scripts/hd_model.py
+/hdmodel/
+/HD-Texturen/
 # Lokales
 /gc.log
 /pid

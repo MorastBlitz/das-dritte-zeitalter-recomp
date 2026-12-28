@@ -90,6 +90,13 @@ impl Replay {
         self.file = file;
     }
 
+    /// Spielt weiter, bis keine HD-Textur mehr aussteht; Zahl, Bytes und Sekunden
+    pub fn wait_hd(&mut self) -> (usize, u64, f64) {
+        let t0 = std::time::Instant::now(); let mut quiet = 0;
+        while quiet < 60 { let a = self.gx.gpu.as_ref().unwrap().hd_stats(); self.run(); self.wait_gpu(); std::thread::sleep(std::time::Duration::from_millis(4)); quiet = if crate::hd::busy() || self.gx.gpu.as_ref().unwrap().hd_stats() != a { 0 } else { quiet + 1 }; }
+        let (n, b) = self.gx.gpu.as_ref().unwrap().hd_stats(); (n, b, t0.elapsed().as_secs_f64())
+    }
+
     pub fn wait_gpu(&self) { if let Some(g) = &self.gx.gpu { g.wait_idle(); } }
 
     /// Pixel (0x00RRGGBB), Breite und Höhe

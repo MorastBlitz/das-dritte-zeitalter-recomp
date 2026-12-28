@@ -191,7 +191,8 @@ fn raster_job(j: &TriJob, ylo: i32, yhi: i32, cptr: &SP<[f32; 4]>, dptr: &SP<f32
 
 // ============================== Texturen & TEV ==============================
 
-pub struct Tex { pub w: usize, pub h: usize, pub px: Vec<[u8; 4]> }
+/// `still` = Inhalt ändert sich nicht laufend (kein Schriftfeld, kein Video): darf durch eine HD-Fassung ersetzt werden
+pub struct Tex { pub w: usize, pub h: usize, pub px: Vec<[u8; 4]>, pub still: bool }
 
 #[derive(Clone)]
 pub(super) struct Map { pub tex: Option<Arc<Tex>>, pub wrap_s: u32, pub wrap_t: u32, pub linear: bool, pub dims: [f32; 2], pub gpu_id: u32, pub addr: u32, pub fmt: u32 }
@@ -475,7 +476,7 @@ fn decode_tex(d: &[u8], w: usize, h: usize, fmt: u32, pal: Option<(&[u8], u32)>)
         _ => { for p in px.iter_mut() { *p = [0.5, 0.5, 0.5, 1.0]; } }
     }
     let q = |f: f32| (f.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-    Tex { w, h, px: px.iter().map(|p| [q(p[0]), q(p[1]), q(p[2]), q(p[3])]).collect() }
+    Tex { w, h, px: px.iter().map(|p| [q(p[0]), q(p[1]), q(p[2]), q(p[3])]).collect(), still: true }
 }
 
 /// Gecachtes Setup mit Signaturen (Adresse, Länge, Prüfsumme) der benutzten Texturen
@@ -558,7 +559,8 @@ impl Gx {
                     if let Some(t) = self.tex_by_hash.get(&hash) { let t = t.clone(); self.tex_cache.insert(key, t.clone()); Some(t) } else {
                     let data = self.ram_u8(addr, size);
                     if crate::gx_flag("GC_TEXLOG") { eprintln!("[TEX] map{} addr={:08X} {}x{} fmt={}", m, addr, w, h, fmt); }
-                    let t = Arc::new(decode_tex(&data, w, h, fmt, pal.as_ref().map(|p| (&p[..], (tl >> 10) & 3))));
+                    let mut t = decode_tex(&data, w, h, fmt, pal.as_ref().map(|p| (&p[..], (tl >> 10) & 3))); t.still = !text && !self.dyn_tex.contains_key(&addr);
+                    let t = Arc::new(t);
                     if let Some(d) = if crate::gx_flag("GC_TEXDUMP") { std::env::var("GC_TEXDUMP").ok() } else { None } {
                         static CNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
                         if (w == 288 || w == 576 || (w == 512 && std::env::var("GC_TEXW").is_ok())) && d.split(',').any(|x| x == format!("{}", fmt)) && { let c = CNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed); let sk: u32 = std::env::var("GC_TEXSKIP").ok().and_then(|v| v.parse().ok()).unwrap_or(0); c >= sk && c < sk + 6 } {
@@ -589,7 +591,7 @@ impl Gx {
 }
 
 /// Inhalts-Prüfsumme: vier unabhängige Bahnen, damit der Prozessor sie parallel rechnen kann.
-fn hash_bytes(b: &[u8]) -> u64 {
+pub(crate) fn hash_bytes(b: &[u8]) -> u64 {
     const M: u64 = 0x9E37_79B9_7F4A_7C15;
     let rd = |c: &[u8]| u64::from_le_bytes(c[..8].try_into().unwrap());
     let mut l = [0xcbf2_9ce4_8422_2325u64, 0x8422_2325_cbf2_9ce4, 0x9ce4_8422_2325_cbf2, 0x2325_cbf2_9ce4_8422];

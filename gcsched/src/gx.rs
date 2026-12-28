@@ -7,7 +7,7 @@
 
 use std::sync::Mutex;
 
-mod raster;
+pub(crate) mod raster;
 mod vertex;
 mod draw;
 pub mod capture;

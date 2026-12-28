@@ -12,6 +12,7 @@ cp launcher/build/das_dritte_zeitalter "$APP/Contents/MacOS/das_dritte_zeitalter
 cp icon/AppIcon.icns "$APP/Contents/Resources/"   # gezeichnet von icon/make_icon.py
 [ -d cover ] && cp cover/*.png "$APP/Contents/Resources/"   # Spielhülle für das F1-Menü, liegt nicht im Repo
 for f in startup/*.mp4; do [ -f "$f" ] && cp "$f" "$APP/Contents/Resources/startup.mp4" && break; done   # Startanimation, liegt nicht im Repo
+if [ -d hdmodel/HDCube.mlmodelc ]; then cp -R hdmodel/HDCube.mlmodelc hdmodel/HDcube-LICENSE.txt "$APP/Contents/Resources/"; fi   # HD-Texturen (scripts/hd_model.py), liegt nicht im Repo
 cat > "$APP/Contents/Info.plist" <<PL
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

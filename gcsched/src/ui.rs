@@ -56,6 +56,7 @@ pub struct Settings {
     pub volume: u8,   // Prozent
     pub filter: u8,   // Index in present::FILTERS
     pub res: u8,      // interne Auflösung, 1..4 mal 640x480
+    pub hd: u8,       // HD-Texturen, Index in hd::MODES
     pub scan: u8,     // Stärke der Bildzeilen beim Röhrenfilter in Prozent
     pub frame: u8,  // Fernsehgehäuse um das Bild, 0 = aus (CASES; nur Röhrenfilter und 4:3)
     pub full: bool, // Vollbild
@@ -68,7 +69,7 @@ impl Settings {
     pub fn default() -> Settings {
         use Key::*;
         Settings {
-            aspect: 0, scale: 1, deadzone: 15, skip_intro: false, boot: true, bright: 100, stats: 0, volume: 100, filter: 0, res: 3, scan: 70, frame: 1, full: false, sens: [100; 2],
+            aspect: 0, scale: 1, deadzone: 15, skip_intro: false, boot: true, bright: 100, stats: 0, volume: 100, filter: 0, res: 3, hd: 0, scan: 70, frame: 1, full: false, sens: [100; 2],
             kb: vec![X, Z, S, A, Enter, W, Q, E, I, K, J, L, Up, Down, Left, Right, T, G, F, H],
             pad: vec![Button::South, Button::West, Button::East, Button::North, Button::Start, Button::RightTrigger,
                       Button::LeftTrigger2, Button::RightTrigger2, Button::DPadUp, Button::DPadDown, Button::DPadLeft, Button::DPadRight],
@@ -89,6 +90,7 @@ impl Settings {
                 "stats" => s.stats = v.parse().unwrap_or(0).min(STATS.len() as u8 - 1),
                 "filter" => s.filter = v.parse().unwrap_or(0).min(FILTERS.len() as u8 - 1),
                 "res" => s.res = v.parse().unwrap_or(3).clamp(1, 4),
+                "hd" => s.hd = v.parse().unwrap_or(0).min(2),
                 "scan" => s.scan = v.parse().unwrap_or(70).min(100),
                 "frame" => s.frame = v.parse::<u8>().unwrap_or(1).min(CASES.len() as u8 - 1),
                 "sens_stick" => s.sens[0] = v.parse().unwrap_or(100).clamp(50, 200),
@@ -118,7 +120,7 @@ impl Settings {
             t += &format!("kb.{}={}\n", a.0, key_name(self.kb[i]));
             if i < NBTN { t += &format!("pad.{}={}\n", a.0, btn_name(self.pad[i])); }
         }
-        t += &format!("fullscreen={}\nstartup={}\nbright={}\n", self.full as u8, self.boot as u8, self.bright);
+        t += &format!("fullscreen={}\nstartup={}\nbright={}\nhd={}\n", self.full as u8, self.boot as u8, self.bright, self.hd);
         t
     }
 }
@@ -258,6 +260,7 @@ impl Menu {
             }
             Page::Display => ("Bild, Ton und Start".into(), vec![
                 adj("Seitenverhältnis", aspect_name(st.aspect).into()), adj("Fenstergröße", format!("{}x", st.scale)), adj("Auflösung des Spiels", format!("{}x ({} × {})", st.res, 640 * st.res as u32, 480 * st.res as u32)),
+                adj("HD-Texturen", crate::hd::status(st.hd)),
                 adj("Helligkeit", format!("{} %", st.bright)), adj("Bildfilter", FILTERS[st.filter as usize].into()), adj("Bildzeilen (bei Röhre)", format!("{} %", st.scan)), adj("Fernsehgehäuse (bei Röhre und 4:3)", CASES[st.frame as usize].into()),
                 adj("Lautstärke", format!("{} %", st.volume)), if boot::file().is_some() { adj("Startanimation", onoff(st.boot)) } else { val("Startanimation", "kein Video vorhanden".into()) }, adj("Intro überspringen", onoff(st.skip_intro)), adj("Leistungsanzeige (F2)", STATS[st.stats as usize].into()), adj("Vollbild (F3)", onoff(st.full)), go("Zurück")]),
             Page::Cover => ("Der Herr der Ringe: Das dritte Zeitalter".into(), vec![go("Zurück")]),
@@ -317,17 +320,18 @@ impl Menu {
                     (Page::Display, 0) => { st.aspect = ((st.aspect as i32 + dir).rem_euclid(3)) as u8; st.save(); refit = true; }
                     (Page::Display, 1) => { st.scale = if st.scale == 1 { 2 } else { 1 }; st.save(); refit = true; }
                     (Page::Display, 2) => { st.res = (st.res as i32 + dir).clamp(1, 4) as u8; st.save(); crate::RES.store(st.res as u32, Ordering::Relaxed); }
-                    (Page::Display, 3) if !matches!(nav, Nav::Ok) => { st.bright = (st.bright as i32 + dir * 10).clamp(50, 200) as u8; st.save(); self.preview = true; }
-                    (Page::Display, 3) => self.preview = true,
-                    (Page::Display, 4) => { st.filter = (st.filter as i32 + dir).rem_euclid(FILTERS.len() as i32) as u8; st.save(); refit = true; }
-                    (Page::Display, 5) => { st.scan = (st.scan as i32 + 10 * dir).clamp(0, 100) as u8; st.save(); }
-                    (Page::Display, 6) => { st.frame = (st.frame as i32 + dir).rem_euclid(CASES.len() as i32) as u8; st.save(); refit = true; }
-                    (Page::Display, 7) => { st.volume = (st.volume as i32 + 10 * dir).clamp(0, 100) as u8; st.save(); crate::audio::VOLUME.store(st.volume as u32, Ordering::Relaxed); }
-                    (Page::Display, 8) => if boot::file().is_some() { st.boot = !st.boot; st.save(); }
-                    (Page::Display, 9) => { st.skip_intro = !st.skip_intro; SKIP_INTRO.store(st.skip_intro, Ordering::Relaxed); st.save(); }
-                    (Page::Display, 10) => { st.stats = (st.stats as i32 + dir).rem_euclid(STATS.len() as i32) as u8; st.save(); }
-                    (Page::Display, 11) => st.full = !st.full,   // das Fenster folgt in window_loop
-                    (Page::Display, 12) if matches!(nav, Nav::Ok) => { self.page = Page::Main; self.cur = 1; }
+                    (Page::Display, 3) => { st.hd = (st.hd as i32 + dir).rem_euclid(3) as u8; st.save(); crate::hd::MODE.store(st.hd, Ordering::Relaxed); }
+                    (Page::Display, 4) if !matches!(nav, Nav::Ok) => { st.bright = (st.bright as i32 + dir * 10).clamp(50, 200) as u8; st.save(); self.preview = true; }
+                    (Page::Display, 4) => self.preview = true,
+                    (Page::Display, 5) => { st.filter = (st.filter as i32 + dir).rem_euclid(FILTERS.len() as i32) as u8; st.save(); refit = true; }
+                    (Page::Display, 6) => { st.scan = (st.scan as i32 + 10 * dir).clamp(0, 100) as u8; st.save(); }
+                    (Page::Display, 7) => { st.frame = (st.frame as i32 + dir).rem_euclid(CASES.len() as i32) as u8; st.save(); refit = true; }
+                    (Page::Display, 8) => { st.volume = (st.volume as i32 + 10 * dir).clamp(0, 100) as u8; st.save(); crate::audio::VOLUME.store(st.volume as u32, Ordering::Relaxed); }
+                    (Page::Display, 9) => if boot::file().is_some() { st.boot = !st.boot; st.save(); }
+                    (Page::Display, 10) => { st.skip_intro = !st.skip_intro; SKIP_INTRO.store(st.skip_intro, Ordering::Relaxed); st.save(); }
+                    (Page::Display, 11) => { st.stats = (st.stats as i32 + dir).rem_euclid(STATS.len() as i32) as u8; st.save(); }
+                    (Page::Display, 12) => st.full = !st.full,   // das Fenster folgt in window_loop
+                    (Page::Display, 13) if matches!(nav, Nav::Ok) => { self.page = Page::Main; self.cur = 1; }
                     (Page::Card, i) if i < 6 && matches!(nav, Nav::Ok) => {
                         if crate::save::state() == crate::save::Save::Busy { self.armed = false; self.msg = "Es wird gerade gespeichert, bitte kurz warten.".into(); }
                         else if self.card_pressed(i, std::path::Path::new(""), &card_path()) {
@@ -685,6 +689,8 @@ pub fn window_loop(done: &dyn Fn() -> bool) {
     let mut gp = Gp { gilrs: Gilrs::new().ok() };
     if let Some(r) = std::env::var("GC_SCALE").ok().and_then(|v| v.parse().ok()) { st.res = r; }
     crate::RES.store(st.res as u32, Ordering::Relaxed);
+    if let Some(m) = std::env::var("GC_HD").ok().and_then(|v| v.parse::<u8>().ok()) { st.hd = m.min(2); }
+    crate::hd::MODE.store(st.hd, Ordering::Relaxed);
     crate::WINDOWED.store(true, Ordering::Relaxed);
     if std::env::var("GC_NODISPSYNC").is_err() { crate::vsync::start(); }
     let mut win = make_window();

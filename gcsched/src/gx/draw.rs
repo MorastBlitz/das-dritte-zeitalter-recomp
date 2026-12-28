@@ -165,8 +165,8 @@ impl Gx {
         for m in 0..8usize {
             if su.used_maps & (1 << m) == 0 { continue; }
             let map = &su.maps[m];
-            tex[m] = if map.gpu_id != 0 { map.gpu_id } else if let Some(t) = &map.tex { gpu.texture_for(t) } else { 0 };
-            samp[m] = super::gpu::Gpu::sampler_index(map.wrap_s, map.wrap_t, map.linear);
+            let (id, hd) = if map.gpu_id != 0 { (map.gpu_id, false) } else if let Some(t) = &map.tex { gpu.texture_for(t) } else { (0, false) };
+            tex[m] = id; samp[m] = super::gpu::Gpu::sampler_index(map.wrap_s, map.wrap_t, map.linear, hd);
         }
         let (s0, s1) = (self.bp[0x20], self.bp[0x21]);
         let (bx, by) = self.scissor_origin();

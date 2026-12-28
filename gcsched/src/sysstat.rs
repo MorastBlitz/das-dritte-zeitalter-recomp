@@ -24,6 +24,9 @@ static ACTIVE: AtomicBool = AtomicBool::new(false);
 /// Letzte Messung; `None` in der ersten halben Sekunde
 pub fn latest() -> Option<Sample> { LATEST.lock().unwrap().clone() }
 
+/// Arbeitsspeicher des Macs in Bytes
+pub fn ram_total() -> u64 { sysctl(c"hw.memsize") }
+
 /// Messung ein- oder ausschalten
 pub fn set_active(on: bool) {
     static STARTED: AtomicBool = AtomicBool::new(false);
