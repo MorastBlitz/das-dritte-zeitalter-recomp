@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <gcrecomp/runtime.h>
 
 using namespace gcrecomp;
@@ -16,10 +17,20 @@ bool is_logo() {
     for (int i = 0; i < 5; i++) if ((g_mem.read8(MOVIE + 0x115 + i) & ~0x20) != "LOGO"[i]) return false;
     return true;
 }
+
+// Das Spiel zeichnet jeden Film 512x512 ab der oberen Kante (Lage und Größe in Einheiten zu 512 Pixeln), das Bild hat aber nur 464 Zeilen:
+// Der Film säße 24 Zeilen zu tief, unten abgeschnitten und in die Länge gezogen. Mit 464/512 Höhe füllt er das Bild genau.
+void fit_movie() {
+    constexpr uint32_t HEIGHT = MOVIE + 0xB8, CHANGED = MOVIE + 0xA8; constexpr float FULL = 1.0f, FIT = 464.0f / 512.0f;
+    uint32_t full, fit; memcpy(&full, &FULL, 4); memcpy(&fit, &FIT, 4);
+    if (g_mem.read32(HEIGHT) != full) return;
+    g_mem.write32(HEIGHT, fit); g_mem.write8(CHANGED, 1);
+}
 }  // namespace
 
 /// Je Bild aus dem Spieltakt (save_hle.cpp)
 void intro_tick(PPCContext* ctx, int n) {
+    fit_movie();
     static bool done = false;
     uint32_t st = g_mem.read32(MOVIE + 0xC0);
     static const bool log = getenv("GC_MOVIELOG");

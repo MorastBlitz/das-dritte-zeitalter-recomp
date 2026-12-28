@@ -55,6 +55,7 @@ pub struct Settings {
     pub res: u8,      // interne Auflösung, 1..4 mal 640x480
     pub scan: u8,     // Stärke der Bildzeilen beim Röhrenfilter in Prozent
     pub frame: u8,  // Fernsehgehäuse um das Bild, 0 = aus (CASES; nur Röhrenfilter und 4:3)
+    pub full: bool, // Vollbild
     pub sens: [u8; 2], // Empfindlichkeit linker Stick / C-Stick in Prozent
     pub kb: Vec<Key>,
     pub pad: Vec<Button>,
@@ -64,7 +65,7 @@ impl Settings {
     pub fn default() -> Settings {
         use Key::*;
         Settings {
-            aspect: 0, scale: 1, deadzone: 15, skip_intro: false, stats: 0, volume: 100, filter: 0, res: 3, scan: 70, frame: 1, sens: [100; 2],
+            aspect: 0, scale: 1, deadzone: 15, skip_intro: false, stats: 0, volume: 100, filter: 0, res: 3, scan: 70, frame: 1, full: false, sens: [100; 2],
             kb: vec![X, Z, S, A, Enter, W, Q, E, I, K, J, L, Up, Down, Left, Right, T, G, F, H],
             pad: vec![Button::South, Button::West, Button::East, Button::North, Button::Start, Button::RightTrigger,
                       Button::LeftTrigger2, Button::RightTrigger2, Button::DPadUp, Button::DPadDown, Button::DPadLeft, Button::DPadRight],
@@ -88,6 +89,7 @@ impl Settings {
                     "frame" => s.frame = v.parse::<u8>().unwrap_or(1).min(CASES.len() as u8 - 1),
                     "sens_stick" => s.sens[0] = v.parse().unwrap_or(100).clamp(50, 200),
                     "sens_cstick" => s.sens[1] = v.parse().unwrap_or(100).clamp(50, 200),
+                    "fullscreen" => s.full = v == "1",
                     "volume" => s.volume = v.parse().unwrap_or(100).min(100),
                     "deadzone" => s.deadzone = v.parse().unwrap_or(15).min(50),
                     _ => {
@@ -106,6 +108,7 @@ impl Settings {
             t += &format!("kb.{}={}\n", a.0, key_name(self.kb[i]));
             if i < NBTN { t += &format!("pad.{}={}\n", a.0, btn_name(self.pad[i])); }
         }
+        t += &format!("fullscreen={}\n", self.full as u8);
         let _ = std::fs::write(Self::path(), t);
     }
 }
@@ -130,7 +133,7 @@ enum Page { Main, Display, Keys, Pad, Card, Cover }
 
 struct Item { label: String, value: String, adj: bool }
 
-struct Menu { open: bool, page: Page, cur: usize, capture: bool, msg: String }
+struct Menu { open: bool, page: Page, cur: usize, capture: bool, armed: bool, msg: String }   // armed: Zurücksetzen wartet auf Bestätigung
 
 enum Nav { None, Up, Down, Left, Right, Ok, Back }
 
@@ -144,7 +147,30 @@ impl Gp {
 
 fn aspect_name(a: u8) -> &'static str { ["4:3", "16:9 (Breitbild)", "Fenster füllen"][a as usize] }
 
+/// Womit das Programm neu gestartet wird: die App über macOS (kommt so in den Vordergrund), ein loses Programm direkt
+fn relaunch_command(exe: &std::path::Path, args: &[String]) -> (std::path::PathBuf, Vec<String>) {
+    match exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app")) {
+        Some(app) => ("/usr/bin/open".into(), vec!["-n".into(), app.display().to_string()]),
+        None => (exe.into(), args.to_vec()),
+    }
+}
+/// Konsole zurücksetzen: wie die Reset-Taste beginnt das Spiel ganz von vorn, hier durch einen Neustart des Programms
+fn reset_console() -> Result<(), String> {
+    let (cmd, args) = relaunch_command(&std::env::current_exe().map_err(|e| e.to_string())?, &std::env::args().skip(1).collect::<Vec<_>>());
+    let open = cmd.ends_with("open");
+    let mut p = std::process::Command::new(cmd).args(args).spawn().map_err(|e| e.to_string())?;
+    if open && !p.wait().is_ok_and(|s| s.success()) { return Err("macOS hat die App nicht gestartet".into()); }
+    std::process::exit(0)
+}
+
 impl Menu {
+    /// „Konsole zurücksetzen“ gewählt: erst nachfragen, beim zweiten Mal `true`. Nie mitten im Speichern.
+    fn reset_pressed(&mut self, s: crate::save::Save) -> bool {
+        if s == crate::save::Save::Busy { self.armed = false; self.msg = "Es wird gerade gespeichert, bitte kurz warten.".into(); return false; }
+        if self.armed { return true; }
+        self.armed = true; self.msg = "Ungespeichertes geht verloren: noch einmal drücken".into();
+        false
+    }
     fn items(&self, st: &Settings, gp: &Gp) -> (String, Vec<Item>) {
         let go = |t: &str| Item { label: t.into(), value: String::new(), adj: false };
         let val = |t: &str, v: String| Item { label: t.into(), value: v, adj: false };
@@ -152,7 +178,7 @@ impl Menu {
         let onoff = |b: bool| if b { "An".to_string() } else { "Aus".to_string() };
         match self.page {
             Page::Main => ("Einstellungen".into(), vec![val("Jetzt speichern", crate::save::state().text().into()), go("Bild, Ton und Start"), go("Tastaturbelegung"), go("Controller"), go("Speicherkarte"), go("Spielhülle ansehen"),
-                go("Auf Standard zurücksetzen"), go("Menü schließen"), go("Spiel beenden")]),
+                go("Auf Standard zurücksetzen"), go("Menü schließen"), go("Konsole zurücksetzen"), go("Spiel beenden")]),
             Page::Card => {
                 let mut v = Vec::new();
                 for i in 1..=3 { v.push(val(&format!("Sichern in Slot {i}"), if std::path::Path::new(&format!("memcard_slot{i}.raw")).exists() { "belegt" } else { "leer" }.into())); }
@@ -163,7 +189,7 @@ impl Menu {
             Page::Display => ("Bild, Ton und Start".into(), vec![
                 adj("Seitenverhältnis", aspect_name(st.aspect).into()), adj("Fenstergröße", format!("{}x", st.scale)), adj("Auflösung des Spiels", format!("{}x ({} × {})", st.res, 640 * st.res as u32, 480 * st.res as u32)),
                 adj("Bildfilter", FILTERS[st.filter as usize].into()), adj("Bildzeilen (bei Röhre)", format!("{} %", st.scan)), adj("Fernsehgehäuse (bei Röhre und 4:3)", CASES[st.frame as usize].into()),
-                adj("Lautstärke", format!("{} %", st.volume)), adj("Intro überspringen", onoff(st.skip_intro)), adj("Leistungsanzeige (F2)", STATS[st.stats as usize].into()), go("Zurück")]),
+                adj("Lautstärke", format!("{} %", st.volume)), adj("Intro überspringen", onoff(st.skip_intro)), adj("Leistungsanzeige (F2)", STATS[st.stats as usize].into()), adj("Vollbild (F3)", onoff(st.full)), go("Zurück")]),
             Page::Cover => ("Der Herr der Ringe: Das dritte Zeitalter".into(), vec![go("Zurück")]),
             Page::Keys => {
                 let mut v: Vec<Item> = ACTIONS.iter().enumerate().map(|(i, a)| val(a.1, if self.capture && i == self.cur { "Taste drücken …".into() } else { key_label(st.kb[i]).into() })).collect();
@@ -201,9 +227,9 @@ impl Menu {
             return false;
         }
         match nav {
-            Nav::Up => { self.msg.clear(); self.cur = (self.cur + n - 1) % n; }
-            Nav::Down => { self.msg.clear(); self.cur = (self.cur + 1) % n; }
-            Nav::Back => { if self.page == Page::Main { self.open = false; } else { self.page = Page::Main; self.cur = 0; } }
+            Nav::Up => { self.msg.clear(); self.armed = false; self.cur = (self.cur + n - 1) % n; }
+            Nav::Down => { self.msg.clear(); self.armed = false; self.cur = (self.cur + 1) % n; }
+            Nav::Back => { self.msg.clear(); self.armed = false; if self.page == Page::Main { self.open = false; } else { self.page = Page::Main; self.cur = 0; } }
             Nav::Left | Nav::Right | Nav::Ok => {
                 let dir: i32 = if matches!(nav, Nav::Left) { -1 } else { 1 };
                 match (self.page, self.cur) {
@@ -216,7 +242,8 @@ impl Menu {
                     (Page::Cover, _) if matches!(nav, Nav::Ok) => { self.page = Page::Main; self.cur = 5; }
                     (Page::Main, 6) if matches!(nav, Nav::Ok) => { let d = Settings::default(); st.kb = d.kb; st.pad = d.pad; st.deadzone = d.deadzone; st.sens = d.sens; st.stats = d.stats; st.save(); self.msg = "Belegung und Sticks sind zurückgesetzt.".into(); }
                     (Page::Main, 7) if matches!(nav, Nav::Ok) => self.open = false,
-                    (Page::Main, 8) if matches!(nav, Nav::Ok) => std::process::exit(0),
+                    (Page::Main, 8) if matches!(nav, Nav::Ok) => { if self.reset_pressed(crate::save::state()) { if let Err(e) = reset_console() { self.msg = format!("Neustart fehlgeschlagen: {e}"); } } }
+                    (Page::Main, 9) if matches!(nav, Nav::Ok) => std::process::exit(0),
                     (Page::Display, 0) => { st.aspect = ((st.aspect as i32 + dir).rem_euclid(3)) as u8; st.save(); refit = true; }
                     (Page::Display, 1) => { st.scale = if st.scale == 1 { 2 } else { 1 }; st.save(); refit = true; }
                     (Page::Display, 2) => { st.res = (st.res as i32 + dir).clamp(1, 4) as u8; st.save(); crate::RES.store(st.res as u32, Ordering::Relaxed); }
@@ -226,14 +253,15 @@ impl Menu {
                     (Page::Display, 6) => { st.volume = (st.volume as i32 + 10 * dir).clamp(0, 100) as u8; st.save(); crate::audio::VOLUME.store(st.volume as u32, Ordering::Relaxed); }
                     (Page::Display, 7) => { st.skip_intro = !st.skip_intro; SKIP_INTRO.store(st.skip_intro, Ordering::Relaxed); st.save(); }
                     (Page::Display, 8) => { st.stats = (st.stats as i32 + dir).rem_euclid(STATS.len() as i32) as u8; st.save(); }
-                    (Page::Display, 9) if matches!(nav, Nav::Ok) => { self.page = Page::Main; self.cur = 1; }
+                    (Page::Display, 9) => st.full = !st.full,   // das Fenster folgt in window_loop
+                    (Page::Display, 10) if matches!(nav, Nav::Ok) => { self.page = Page::Main; self.cur = 1; }
                     (Page::Card, i) if i < 6 && matches!(nav, Nav::Ok) => {
                         let src = std::env::var("GC_MEMCARD").unwrap_or_else(|_| "memcard_A.raw".into());
                         let slot = format!("memcard_slot{}.raw", i % 3 + 1);
                         let (from, to) = if i < 3 { (src.clone(), slot) } else { (slot, src.clone()) };
                         self.msg = match std::fs::copy(&from, &to) {
                             Ok(_) if i < 3 => format!("Gesichert in Slot {}.", i + 1),
-                            Ok(_) => "Wiederhergestellt - gilt nach Neustart des Spiels.".to_string(),
+                            Ok(_) => "Wiederhergestellt. Gilt nach „Konsole zurücksetzen“.".to_string(),
                             Err(_) => "Fehlgeschlagen (Slot leer?).".to_string(),
                         };
                     }
@@ -330,6 +358,24 @@ fn make_window() -> Window {
     let mut win = Window::new("Das dritte Zeitalter", 640, 480, WindowOptions { resize: true, ..Default::default() }).expect("Fenster");
     win.set_target_fps(0);  // kein eigener Limiter: es wird genau dann gezeichnet, wenn das Spiel ein neues Bild liefert
     win
+}
+
+/// Gleicht die Einstellung „Vollbild“ mit dem Fenster ab. Zeiten in Sekunden.
+struct FullSync { seen: bool, last: f64, tries: u32 }
+#[derive(PartialEq, Debug)]
+enum Full { Same, Changed, Toggle }
+impl FullSync {
+    fn new() -> FullSync { FullSync { seen: false, last: f64::MIN, tries: 0 } }
+    /// `is`: Zustand des Fensters, `want`: Einstellung (Menü, F3). Ein Wechsel am Fenster selbst (grüner Knopf) ändert die Einstellung.
+    /// macOS ignoriert das Umschalten während anderer Übergänge, etwa solange sich eine gerade beendete Instanz abbaut: dann wiederholen.
+    fn step(&mut self, is: bool, want: &mut bool, now: f64) -> Full {
+        if is != self.seen { self.seen = is; self.tries = 0; *want = is; return Full::Changed; }
+        if *want == is { self.tries = 0; return Full::Same; }
+        if now - self.last < 1.5 { return Full::Same; }
+        if self.tries >= 5 { self.tries = 0; *want = is; return Full::Same; }
+        self.tries += 1; self.last = now;
+        Full::Toggle
+    }
 }
 
 static SKIP_INTRO: AtomicBool = AtomicBool::new(false);
@@ -470,7 +516,7 @@ pub fn window_loop(done: &dyn Fn() -> bool) {
         (d[d.len() - w * h * 3..].chunks_exact(3).map(|p| (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32).collect::<Vec<u32>>(), w as u32, h as u32)
     });
     if let Some((t, w, h)) = &test_img { out.set_pixels(t, *w, *h); }
-    let mut menu = Menu { open: false, page: Page::Main, cur: 0, capture: false, msg: String::new() };
+    let mut menu = Menu { open: false, page: Page::Main, cur: 0, capture: false, armed: false, msg: String::new() };
     let mut hint = 360u32;
     if let Ok(v) = std::env::var("GC_MENU") { menu.open = true; menu.page = match v.as_str() { "1" => Page::Display, "2" => Page::Keys, "3" => Page::Pad, "4" => Page::Card, "5" => Page::Cover, _ => Page::Main }; }
     let mut frames = 0u32;
@@ -481,6 +527,7 @@ pub fn window_loop(done: &dyn Fn() -> bool) {
     let mut stats = Stats::new();
     let (mut disc_asked, mut disc_a) = (false, true);
     let mut held = false;
+    let (mut full, t0) = (FullSync::new(), std::time::Instant::now());
     while win.is_open() && !done() {
         let mut newf = false;
         if let Some(fr) = crate::pop_frame() {
@@ -505,9 +552,10 @@ pub fn window_loop(done: &dyn Fn() -> bool) {
         }
         if win.is_key_pressed(Key::F1, KeyRepeat::No) { toggle = true; }
         if win.is_key_pressed(Key::F2, KeyRepeat::No) { st.stats = (st.stats + 1) % STATS.len() as u8; st.save(); }
+        if win.is_key_pressed(Key::F3, KeyRepeat::No) && !menu.capture { st.full = !st.full; }
         stats.update(frames);
         if nav_script.iter().any(|(f, c)| *f == frames && c == "m") { toggle = true; }
-        if toggle { menu.open = !menu.open; menu.capture = false; menu.page = Page::Main; menu.cur = 0; }
+        if toggle { menu.open = !menu.open; menu.capture = false; menu.armed = false; menu.msg.clear(); menu.page = Page::Main; menu.cur = 0; }
         let mut refit = false;
         if menu.open {
             let nav = if let Nav::None = pad_nav {
@@ -537,10 +585,19 @@ pub fn window_loop(done: &dyn Fn() -> bool) {
                 disc_a = a;
             } else { disc_asked = false; }
         }
+        // Vollbild: Menü und F3 ändern die Einstellung, der grüne Fensterknopf das Fenster; beides wird hier abgeglichen
+        if frames > 0 {   // vorher ist das Fenster noch nicht aufgebaut
+            let is = out.fullscreen();
+            match full.step(is, &mut st.full, t0.elapsed().as_secs_f64()) {
+                Full::Changed => { st.save(); win.set_cursor_visibility(!is); refit |= !is; }
+                Full::Toggle => out.toggle_fullscreen(),
+                Full::Same => {}
+            }
+        }
         let (w, h, resized) = out.resize();
         // Menüebene nur neu zeichnen, wenn sich ihr Inhalt geändert hat
         if !menu.open && hint > 0 && newf { hint -= 1; }
-        let note = match discs::wanted() { Some(n) => format!("Disc {} fehlt. A-Taste: Datei auswählen", n + 1), None if hint > 0 => "F1: Einstellungen".into(), None => String::new() };
+        let note = match discs::wanted() { Some(n) => format!("Disc {} fehlt. A-Taste: Datei auswählen", n + 1), None if hint > 0 => "F1: Einstellungen   F3: Vollbild".into(), None => String::new() };
         let mut key = format!("{w}x{h}|{note}");
         let show = st.stats > 0 && !menu.open;
         sysstat::set_active(st.stats >= 2);
@@ -562,5 +619,57 @@ pub fn window_loop(done: &dyn Fn() -> bool) {
         if frames == shot_at { if let Ok(dir) = std::env::var("GC_PRESBENCH") { out.bench(&st, &dir); return; } if let Ok(path) = std::env::var("GC_UISHOT") { out.screenshot(&st, &path); } }
         win.update(); if newf { crate::pace_tick(1); }
         if refit { out.fit_window(&st); }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn menu() -> Menu { Menu { open: true, page: Page::Main, cur: 0, capture: false, armed: false, msg: String::new() } }
+
+    #[test]
+    fn reset_needs_a_second_press() {
+        let mut m = menu();
+        assert!(!m.reset_pressed(crate::save::Save::Ready)); assert!(m.msg.contains("noch einmal"), "{}", m.msg);
+        assert!(m.reset_pressed(crate::save::Save::Ready));
+    }
+    #[test]
+    fn reset_waits_for_running_save() {
+        let mut m = menu(); m.armed = true;
+        assert!(!m.reset_pressed(crate::save::Save::Busy)); assert!(m.msg.contains("gespeichert"), "{}", m.msg);
+    }
+    #[test]
+    fn app_restarts_through_macos_and_plain_binary_directly() {
+        let args = vec!["spiel.iso".to_string(), "--run".to_string()];
+        assert_eq!(relaunch_command(std::path::Path::new("/A b/Das dritte Zeitalter.app/Contents/MacOS/x"), &args), ("/usr/bin/open".into(), vec!["-n".to_string(), "/A b/Das dritte Zeitalter.app".to_string()]));
+        assert_eq!(relaunch_command(std::path::Path::new("/w/build/x"), &args), ("/w/build/x".into(), args));
+    }
+    #[test]
+    fn ignored_fullscreen_switch_is_repeated() {
+        let (mut f, mut want) = (FullSync::new(), true);
+        assert_eq!(f.step(false, &mut want, 0.0), Full::Toggle);
+        assert_eq!(f.step(false, &mut want, 0.5), Full::Same);      // macOS Zeit für den Übergang lassen
+        assert_eq!(f.step(false, &mut want, 2.0), Full::Toggle);
+        assert_eq!(f.step(true, &mut want, 2.1), Full::Changed); assert!(want);
+        assert_eq!(f.step(true, &mut want, 9.0), Full::Same);
+    }
+    #[test]
+    fn green_window_button_changes_the_setting() {
+        let (mut f, mut want) = (FullSync::new(), false);
+        assert_eq!(f.step(true, &mut want, 1.0), Full::Changed); assert!(want);
+        assert_eq!(f.step(true, &mut want, 5.0), Full::Same);
+    }
+    #[test]
+    fn impossible_fullscreen_is_given_up() {
+        let (mut f, mut want) = (FullSync::new(), true);
+        let n = (0..100).filter(|i| f.step(false, &mut want, *i as f64) == Full::Toggle).count();
+        assert_eq!(n, 5); assert!(!want);
+    }
+    #[test]
+    fn fullscreen_setting_is_kept() {
+        let f = std::env::temp_dir().join(format!("gcset-{}.ini", std::process::id())); std::env::set_var("GC_SETTINGS", &f);
+        let mut s = Settings::load(); assert!(!s.full);
+        s.full = true; s.save(); assert!(Settings::load().full);
+        std::env::remove_var("GC_SETTINGS"); std::fs::remove_file(f).unwrap();
     }
 }

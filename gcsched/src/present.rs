@@ -254,6 +254,27 @@ impl Presenter {
         }
     }
 
+    /// Ist das Fenster im Vollbild von macOS (eigener Space, erlaubt den Spielmodus)?
+    pub fn fullscreen(&self) -> bool {
+        unsafe {
+            let ptr: extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void = std::mem::transmute(objc_msgSend as *const ());
+            let uint: extern "C" fn(*mut c_void, *mut c_void) -> u64 = std::mem::transmute(objc_msgSend as *const ());
+            let win = ptr(self.view, sel_registerName(c"window".as_ptr() as *const u8));
+            !win.is_null() && uint(win, sel_registerName(c"styleMask".as_ptr() as *const u8)) & (1 << 14) != 0
+        }
+    }
+    pub fn toggle_fullscreen(&self) {
+        unsafe {
+            let ptr: extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void = std::mem::transmute(objc_msgSend as *const ());
+            let set: extern "C" fn(*mut c_void, *mut c_void, u64) = std::mem::transmute(objc_msgSend as *const ());
+            let act: extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(objc_msgSend as *const ());
+            let win = ptr(self.view, sel_registerName(c"window".as_ptr() as *const u8));
+            if win.is_null() { return; }
+            set(win, sel_registerName(c"setCollectionBehavior:".as_ptr() as *const u8), 1 << 7);   // FullScreenPrimary
+            act(win, sel_registerName(c"toggleFullScreen:".as_ptr() as *const u8), std::ptr::null_mut());
+        }
+    }
+
     /// Aktuelle Größe in Pixeln; `true`, wenn sie sich seit dem letzten Aufruf geändert hat (Menüebene ist dann leer).
     pub fn resize(&mut self) -> (usize, usize, bool) {
         let (w, h) = pixel_size(self.view);
