@@ -15,7 +15,7 @@
 # Builds und Umgebungen
 /launcher/build/
 /gcsched/target/
-/The Third Age.app/
+/Das dritte Zeitalter.app/
 /venv/
 __pycache__/
 # Eigener Klon, Änderungen siehe patches/

@@ -327,7 +327,7 @@ fn unit(c: &Canvas) -> f32 { (c.w as f32 / 960.0).min(c.h as f32 / 720.0).max(0.
 
 // ---------------------------------------------------------------- Fenster und Eingabe
 fn make_window() -> Window {
-    let mut win = Window::new("The Third Age (Recompiled)", 640, 480, WindowOptions { resize: true, ..Default::default() }).expect("Fenster");
+    let mut win = Window::new("Das dritte Zeitalter", 640, 480, WindowOptions { resize: true, ..Default::default() }).expect("Fenster");
     win.set_target_fps(0);  // kein eigener Limiter: es wird genau dann gezeichnet, wenn das Spiel ein neues Bild liefert
     win
 }

@@ -1,0 +1,30 @@
+# Das dritte Zeitalter
+
+[English](README.md) · Deutsch
+
+Statischer Recompile des GameCube-Spiels „Der Herr der Ringe: Das dritte Zeitalter“ (G3AD69) für Apple Silicon.
+Der PowerPC-Code des Spiels wird mit [gcrecomp](https://github.com/sp00nznet/gcrecomp) nach C++ übersetzt und nativ gebaut;
+Betriebssystem, Laufwerk, Speicherkarte, Ton und Grafik bilden `launcher/` (C++) und `gcsched/` (Rust, wgpu/Metal) nach.
+
+**Es sind keine Spieldaten enthalten.** Nötig sind eigene Abbilder beider Discs als ISO (RVZ wandelt `scripts/rvz2iso.py` um)
+und die daraus entnommene `main.dol` unter `dol/main.dol`.
+
+## Bauen
+
+Benötigt: Xcode-Werkzeuge, CMake, Rust, Python 3 (für `scripts/dolimg.py` und `conform/` dazu `capstone` und `unicorn` in `venv/`).
+
+    git clone https://github.com/sp00nznet/gcrecomp tools/gcrecomp
+    git -C tools/gcrecomp checkout -b third-age 67491ae
+    git -C tools/gcrecomp apply ../../patches/gcrecomp-third-age.patch
+    cmake -S tools/gcrecomp -B tools/gcrecomp/build -DCMAKE_BUILD_TYPE=Release && cmake --build tools/gcrecomp/build -j
+    sh scripts/build.sh          # DOL übersetzen und alles bauen
+    sh scripts/make_app.sh       # „Das dritte Zeitalter.app“ erzeugen
+
+F1 öffnet im Spiel die Einstellungen, F2 die Leistungsanzeige.
+
+## Lizenz
+
+Der Code in diesem Repository steht unter der [MIT-Lizenz](LICENSE). `patches/` ändert gcrecomp (MIT, © 2026 sp00nznet).
+Die Lizenz gilt nicht für das Spiel: Programmcode, Grafik, Ton, Namen und Marken gehören ihren Rechteinhabern. Das betrifft auch
+den erzeugten Ordner `recompiled/` und das fertige Programm, denn beide enthalten den übersetzten Spielcode. Sie dürfen nicht
+weitergegeben werden.

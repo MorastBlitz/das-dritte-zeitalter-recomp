@@ -1,0 +1,31 @@
+# Das dritte Zeitalter
+
+English · [Deutsch](README.de.md)
+
+Static recompilation of the GameCube game "The Lord of the Rings: The Third Age" (German release, G3AD69) for Apple Silicon.
+The game's PowerPC code is translated to C++ with [gcrecomp](https://github.com/sp00nznet/gcrecomp) and built natively;
+`launcher/` (C++) and `gcsched/` (Rust, wgpu/Metal) stand in for the operating system, disc drive, memory card, audio and graphics.
+
+**No game data is included.** You need your own images of both discs as ISO files (`scripts/rvz2iso.py` converts RVZ) and the
+`main.dol` extracted from them, placed at `dol/main.dol`.
+
+## Building
+
+Requirements: Xcode command line tools, CMake, Rust, Python 3 (`scripts/dolimg.py` and `conform/` also need `capstone` and
+`unicorn` in `venv/`).
+
+    git clone https://github.com/sp00nznet/gcrecomp tools/gcrecomp
+    git -C tools/gcrecomp checkout -b third-age 67491ae
+    git -C tools/gcrecomp apply ../../patches/gcrecomp-third-age.patch
+    cmake -S tools/gcrecomp -B tools/gcrecomp/build -DCMAKE_BUILD_TYPE=Release && cmake --build tools/gcrecomp/build -j
+    sh scripts/build.sh          # translate the DOL and build everything
+    sh scripts/make_app.sh       # create "Das dritte Zeitalter.app"
+
+In the game, F1 opens the settings and F2 the performance display. Menus and code comments are in German.
+
+## License
+
+The code in this repository is available under the [MIT License](LICENSE). `patches/` modifies gcrecomp (MIT, © 2026 sp00nznet).
+The license does not cover the game: its code, graphics, audio, names and trademarks belong to their respective owners. This
+includes the generated `recompiled/` folder and the finished program, because both contain the translated game code. Do not
+redistribute them.

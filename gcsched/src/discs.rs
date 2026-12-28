@@ -1,4 +1,4 @@
-//! Wo liegen die beiden Disc-Images? Die Pfade stehen in `~/Library/Application Support/The Third Age/discs.ini`. Fehlt dort ein Eintrag oder die Datei selbst,
+//! Wo liegen die beiden Disc-Images? Die Pfade stehen in `~/Library/Application Support/Das dritte Zeitalter/discs.ini`. Fehlt dort ein Eintrag oder die Datei selbst,
 //! fragt ein Dateidialog danach. Welche Disc eine Datei enthält, wird aus ihrem Kopf gelesen, nicht aus dem Namen.
 
 use std::ffi::c_char;
@@ -24,7 +24,7 @@ pub fn identify(p: &Path) -> Result<usize, String> {
 
 /// Ort der ini. Eine ältere Datei im Arbeitsordner zieht einmalig um.
 fn default_ini(home: &Path, work: &Path) -> PathBuf {
-    let dir = home.join("Library/Application Support/The Third Age");
+    let dir = home.join("Library/Application Support/Das dritte Zeitalter");
     if let Err(e) = std::fs::create_dir_all(&dir) { eprintln!("[DISC] {}: {e}", dir.display()); }
     let (new, old) = (dir.join("discs.ini"), work.join("discs.ini"));
     if !new.exists() && old.exists() && std::fs::copy(&old, &new).is_ok() { let _ = std::fs::remove_file(&old); }
