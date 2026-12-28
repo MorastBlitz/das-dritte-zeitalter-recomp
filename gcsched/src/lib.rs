@@ -14,6 +14,7 @@ pub mod discs;
 pub mod present;
 pub mod save;
 pub mod sysstat;
+mod gcpad;
 pub mod gx;
 pub mod ui;
 pub mod vsync;
