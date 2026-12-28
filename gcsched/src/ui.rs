@@ -2,7 +2,7 @@
 //! Das Menü liegt als eigene Ebene in Fensterauflösung über dem Bild (canvas.rs, present.rs), die Einstellungen in `settings.ini`.
 
 use crate::canvas::{Canvas, Fonts, Image};
-use crate::present::{Presenter, CASES, FILTERS};
+use crate::present::{picture_x, side_panel, Presenter, CASES, FILTERS};
 use crate::sysstat::{self, Sample};
 use crate::discs;
 use gilrs::{Axis, Button, EventType, Gilrs};
@@ -378,6 +378,9 @@ impl FullSync {
     }
 }
 
+/// Select (View, Create, −) oder Home öffnet und schließt das Menü, solange die Taste nicht fürs Spiel belegt ist. Der GameCube kennt beide nicht.
+fn opens_menu(b: Button, st: &Settings) -> bool { matches!(b, Button::Select | Button::Mode) && !st.pad.contains(&b) }
+
 static SKIP_INTRO: AtomicBool = AtomicBool::new(false);
 /// Für launcher/intro_hle.cpp: Vorspann abbrechen? Ohne Fenster entscheidet GC_SKIPINTRO.
 #[no_mangle]
@@ -494,6 +497,51 @@ impl Stats {
         }
     }
 }
+/// Farben der Anzeige im Fernsehgehäuse: Glas, Rahmen, Beschriftung, Wert (passend zu Holz, Silber, Elben)
+const PANEL: [[u32; 4]; 3] = [[0x140B04, 0x8C7446, 0xA87432, 0xFFB64A], [0x06090A, 0x74797F, 0x4E9A6C, 0x7DF5A5], [0x06151E, 0xA9BDBF, 0x6C9FB2, 0xC4EEFA]];
+
+impl Stats {
+    /// Kurzform für das schmale Feld im Fernsehgehäuse
+    fn short(&self, level: u8, s: &Option<Sample>) -> Vec<(&'static str, String)> {
+        let mut v = vec![("FPS", format!("{:.0}", self.game_fps)), ("Bild", format!("{} ms", comma(self.ms)))];
+        if let (true, Some(s)) = (level >= 2, s) {
+            v.push(("CPU", format!("{:.0} %", 100.0 * s.cpu / s.cores.len().max(1) as f32)));
+            v.push(("GPU", s.gpu.map_or("–".into(), |g| format!("{g} %"))));
+            v.push(("RAM", format!("{} MB", s.ram >> 20)));
+        }
+        if level >= 3 { v.push(("Takt", format!("{:.0} Hz", self.win_fps))); }
+        v
+    }
+    /// Leistungsanzeige als eingelassenes Display links im Gehäuse. `r` = verfügbarer Platz (present::side_panel), das Display sitzt unten darin.
+    fn draw_panel(&self, c: &mut Canvas, f: &mut Fonts, level: u8, s: &Option<Sample>, r: [f32; 4], case: u8) {
+        let [glass, trim, label, value] = PANEL[(case as usize).clamp(1, 3) - 1];
+        let rows = self.short(level, s); let cores = s.as_ref().filter(|s| level >= 3 && !s.cores.is_empty());
+        let pad = r[2] * 0.09; let iw = r[2] - 2.0 * pad;
+        // Schrift so groß, dass auch „999 MB“ neben die Beschriftung passt; die Größe springt dadurch nicht mit den Werten
+        let fs = 100.0 * iw / (f.width("RAM", 100.0, false) + f.width("9999 MB", 100.0, true) + 30.0);
+        let row = fs * 1.55; let bars = if cores.is_some() { row * 1.9 } else { 0.0 };
+        let h = (2.0 * pad + row * rows.len() as f32 + bars).min(r[3]); let (x, y) = (r[0], r[1] + r[3] - h);
+        let t = (r[2] * 0.016).max(1.0); let rad = r[2] * 0.07;
+        c.rect(x, y, r[2], h, rad, trim, 1.0);
+        c.rect(x + t, y + t, r[2] - 2.0 * t, h - 2.0 * t, rad - t, glass, 1.0);
+        for (i, (n, v)) in rows.iter().enumerate() {
+            let cy = y + pad + row * (i as f32 + 0.5);
+            let col = if i > 0 || self.game_fps >= 55.0 { value } else if self.game_fps >= 40.0 { 0xFFE060 } else { 0xFF7070 };
+            c.text(f, x + pad, cy, n, fs, false, label);
+            let w = f.width(v, fs, true); c.text(f, x + r[2] - pad - w, cy, v, fs, true, col);
+        }
+        // Kerne als Balken: erst Effizienz, nach der Lücke Performance
+        if let Some(s) = cores {
+            let n = s.cores.len() as f32; let gap = if s.e_cores > 0 && s.e_cores < s.cores.len() { iw * 0.06 } else { 0.0 };
+            let step = (iw - gap) / n; let (top, bh) = (y + pad + row * rows.len() as f32 + row * 0.35, row * 1.45);
+            for (i, &p) in s.cores.iter().enumerate() {
+                let bx = x + pad + step * i as f32 + if i >= s.e_cores { gap } else { 0.0 };
+                c.rect(bx, top, step * 0.72, bh, 1.0, label, 0.28);
+                let fh = bh * p as f32 / 100.0; if fh >= 1.0 { c.rect(bx, top + bh - fh, step * 0.72, fh, 1.0, if p >= 85 { 0xFF7A5C } else { value }, 1.0); }
+            }
+        }
+    }
+}
 fn comma(v: f32) -> String { format!("{v:.1}").replace('.', ",") }
 
 pub fn window_loop(done: &dyn Fn() -> bool) {
@@ -544,7 +592,7 @@ pub fn window_loop(done: &dyn Fn() -> bool) {
                         Button::DPadUp => pad_nav = Nav::Up, Button::DPadDown => pad_nav = Nav::Down,
                         Button::DPadLeft => pad_nav = Nav::Left, Button::DPadRight => pad_nav = Nav::Right,
                         Button::South => pad_nav = Nav::Ok, Button::East => pad_nav = Nav::Back,
-                        Button::Mode => toggle = true,
+                        b if opens_menu(b, &st) && !menu.capture => toggle = true,
                         _ => {}
                     }
                 }
@@ -597,9 +645,11 @@ pub fn window_loop(done: &dyn Fn() -> bool) {
         let (w, h, resized) = out.resize();
         // Menüebene nur neu zeichnen, wenn sich ihr Inhalt geändert hat
         if !menu.open && hint > 0 && newf { hint -= 1; }
-        let note = match discs::wanted() { Some(n) => format!("Disc {} fehlt. A-Taste: Datei auswählen", n + 1), None if hint > 0 => "F1: Einstellungen   F3: Vollbild".into(), None => String::new() };
+        let note = match discs::wanted() { Some(n) => format!("Disc {} fehlt. A-Taste: Datei auswählen", n + 1), None if hint > 0 => if gp.name().is_some() { "F1 oder Select: Einstellungen   F3: Vollbild".into() } else { "F1: Einstellungen   F3: Vollbild".into() }, None => String::new() };
         let mut key = format!("{w}x{h}|{note}");
-        let show = st.stats > 0 && !menu.open;
+        let panel = if st.stats > 0 { side_panel(w as u32, h as u32, &st) } else { None };
+        let show = st.stats > 0 && (!menu.open || panel.is_some());   // im Gehäuse stört die Anzeige auch das Menü nicht
+        key += &format!("{panel:?}{}", st.frame);
         sysstat::set_active(st.stats >= 2);
         let load = if show && st.stats >= 2 { sysstat::latest() } else { None };
         if show { key += &format!("{:?}{:?}", stats.lines(st.stats, &load), load.as_ref().filter(|_| st.stats >= 3).map(|s| &s.cores)); }
@@ -609,9 +659,10 @@ pub fn window_loop(done: &dyn Fn() -> bool) {
         if dirty {
             if c.w != w || c.h != h { c = Canvas::new(w, h); }   // neue Größe: auch die Textur ist leer
             let old = c.clear();
+            if let (true, Some(r)) = (show, panel) { stats.draw_panel(&mut c, &mut fonts, st.stats, &load, r, st.frame); }
             if menu.open { menu.draw(&mut c, &mut fonts, &st, &gp, &covers); }
-            else if !note.is_empty() { let u = unit(&c); let tw = fonts.width(&note, 15.0 * u, false); c.rect(10.0 * u, h as f32 - 40.0 * u, tw + 20.0 * u, 30.0 * u, 7.0 * u, 0x000000, 0.5); c.text(&mut fonts, 20.0 * u, h as f32 - 25.0 * u, &note, 15.0 * u, false, 0xD0D8F0); }
-            if show { stats.draw(&mut c, &mut fonts, st.stats, &load); }
+            else if !note.is_empty() { let u = unit(&c); let x = 10.0 * u + if panel.is_some() { picture_x(w as u32, h as u32, &st) } else { 0.0 }; let tw = fonts.width(&note, 15.0 * u, false); c.rect(x, h as f32 - 40.0 * u, tw + 20.0 * u, 30.0 * u, 7.0 * u, 0x000000, 0.5); c.text(&mut fonts, x + 10.0 * u, h as f32 - 25.0 * u, &note, 15.0 * u, false, 0xD0D8F0); }
+            if show && panel.is_none() { stats.draw(&mut c, &mut fonts, st.stats, &load); }
             let n = c.used; out.set_overlay(&c.px, [old[0].min(n[0]), old[1].min(n[1]), old[2].max(n[2]), old[3].max(n[3])]); shown = key;
         }
         out.draw(&st);
@@ -627,6 +678,12 @@ mod tests {
     use super::*;
     fn menu() -> Menu { Menu { open: true, page: Page::Main, cur: 0, capture: false, armed: false, msg: String::new() } }
 
+    #[test]
+    fn select_and_home_open_the_menu_unless_used_in_game() {
+        let mut st = Settings::default();
+        assert!(opens_menu(Button::Select, &st) && opens_menu(Button::Mode, &st) && !opens_menu(Button::Start, &st));
+        st.pad[0] = Button::Select; assert!(!opens_menu(Button::Select, &st));
+    }
     #[test]
     fn reset_needs_a_second_press() {
         let mut m = menu();

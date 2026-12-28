@@ -26,7 +26,7 @@ Benötigt: Xcode-Werkzeuge, CMake, Rust, Python 3 (für `scripts/dolimg.py` und 
 `dol/main.dol` wird nur zum Bauen gebraucht. Die fertige App kann überall liegen, liest das Spiel direkt aus den ISOs und fragt beim
 ersten Start nach ihnen. Speicherkarte, Einstellungen und Protokoll liegen in `~/Library/Application Support/Das dritte Zeitalter/`.
 
-F1 öffnet im Spiel die Einstellungen (dort auch „Konsole zurücksetzen“), F2 die Leistungsanzeige, F3 schaltet das Vollbild um.
+F1 (am Controller Select) öffnet im Spiel die Einstellungen (dort auch „Konsole zurücksetzen“), F2 die Leistungsanzeige, F3 schaltet das Vollbild um.
 
 Die wiederverwendbaren Teile für andere GameCube-Spiele liegen in [gamecube-static-recompile](https://github.com/MorastBlitz/gamecube-static-recompile).
 

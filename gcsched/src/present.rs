@@ -21,7 +21,7 @@ const LINEAR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 fn lines(filter: u8) -> u32 { if filter == 3 { 240 } else { 480 } }
 
 const SHADER: &str = r#"
-struct U { rect: vec4<f32>, mode: u32, frame: u32, win: vec2<u32>, scan: vec4<f32> };   // win = Fenstergröße in Pixeln, scan.x = Stärke der Bildzeilen 0..1
+struct U { rect: vec4<f32>, mode: u32, frame: u32, win: vec2<u32>, scan: vec4<f32> };   // win = Fenstergröße in Pixeln, scan.x = Stärke der Bildzeilen 0..1, scan.y = 1: Leistungsanzeige im Gehäuse
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var img: texture_2d<f32>;
 @group(0) @binding(2) var ovl: texture_2d<f32>;
@@ -178,10 +178,28 @@ fn layout(w: u32, h: u32, st: &Settings) -> ([f32; 4], bool) {
     ([((w - rw) / 2.0).floor(), ((h - rh) / 2.0).floor(), rw, rh], frame)
 }
 
+/// Platz für die Leistungsanzeige im linken Seitenteil des Gehäuses (x, y, Breite, Höhe in Pixeln). Maße in Bildhöhen wie in bezel.wgsl.
+/// `None` ohne Gehäuse oder wenn die Seiten zu schmal sind.
+pub fn side_panel(w: u32, h: u32, st: &Settings) -> Option<[f32; 4]> {
+    let (r, frame) = layout(w, h, st); if !frame { return None; }
+    let k = r[3]; let (x, win) = (r[0] / k, h as f32 / k);
+    let (x0, x1, bottom) = match st.frame {
+        1 => (0.024, x - 0.050, win * 0.93 - 0.012),
+        2 => (0.020, x - 0.062, win - 0.072),
+        _ => { let e = x - 0.040; let a = ((e - 0.012) * 0.5).min(0.105); let m = (e + 0.010) * 0.5; (m - a * 0.92, m + a * 0.92, win - 0.022 - a * 1.6) }
+    };
+    let inset = if st.frame == 1 { 0.010 } else { 0.0 };
+    let (x0, x1) = (x0 + inset, x1 - inset);
+    if x1 - x0 < 0.062 { return None; }
+    Some([x0 * k, win * 0.5 * k, (x1 - x0) * k, (bottom - win * 0.5) * k])
+}
+/// Linker Rand des Spielbilds
+pub fn picture_x(w: u32, h: u32, st: &Settings) -> f32 { layout(w, h, st).0[0] }
+
 pub struct Presenter {
     view: *mut c_void, surface: wgpu::Surface<'static>, device: wgpu::Device, queue: wgpu::Queue, cfg: wgpu::SurfaceConfiguration,
     pipe: wgpu::RenderPipeline, bez_pipe: wgpu::RenderPipeline, beam_pipe: wgpu::RenderPipeline, halo_pipe: wgpu::RenderPipeline, bgl: wgpu::BindGroupLayout, pre_bgl: wgpu::BindGroupLayout, ubuf: wgpu::Buffer, samp: wgpu::Sampler,
-    img: Arc<wgpu::Texture>, ovl: wgpu::Texture, bez: wgpu::Texture, bez_key: (u32, u32, u8, u8), beam: wgpu::Texture, halo: wgpu::Texture, bind: wgpu::BindGroup, pre_bind: wgpu::BindGroup,
+    img: Arc<wgpu::Texture>, ovl: wgpu::Texture, bez: wgpu::Texture, bez_key: (u32, u32, u8, u8, bool), beam: wgpu::Texture, halo: wgpu::Texture, bind: wgpu::BindGroup, pre_bind: wgpu::BindGroup,
     frame: Option<Arc<OutTex>>, shared: Vec<(u64, Arc<wgpu::Texture>)>,
 }
 
@@ -221,7 +239,7 @@ impl Presenter {
         let img = Arc::new(texture(&device, 640, 480, RGBA)); let ovl = texture(&device, w, h, RGBA); let bez = texture(&device, 1, 1, RGBA);
         let (beam, halo) = (texture(&device, BEAM_W, lines(st.filter), LINEAR), texture(&device, HALO.0, HALO.1, LINEAR));
         let bind = bind(&device, &bgl, &ubuf, &samp, &[(1, &img), (2, &ovl), (4, &bez), (5, &beam), (6, &halo)]); let pre_bind = self::bind(&device, &pre_bgl, &ubuf, &samp, &[(1, &img)]);
-        Ok(Presenter { view, surface, device, queue, cfg, pipe, bez_pipe, beam_pipe, halo_pipe, bgl, pre_bgl, ubuf, samp, img, ovl, bez, bez_key: (0, 0, 0, 0), beam, halo, bind, pre_bind, frame: None, shared: Vec::new() })
+        Ok(Presenter { view, surface, device, queue, cfg, pipe, bez_pipe, beam_pipe, halo_pipe, bgl, pre_bgl, ubuf, samp, img, ovl, bez, bez_key: (0, 0, 0, 0, false), beam, halo, bind, pre_bind, frame: None, shared: Vec::new() })
     }
 
     fn rebind(&mut self) {
@@ -335,9 +353,11 @@ impl Presenter {
         for (i, v) in r.iter().enumerate() { b[4 * i..4 * i + 4].copy_from_slice(&v.to_le_bytes()); }
         for (i, v) in [st.filter as u32, if frame { st.frame as u32 } else { 0 }, w, h].iter().enumerate() { b[16 + 4 * i..20 + 4 * i].copy_from_slice(&v.to_le_bytes()); }
         b[32..36].copy_from_slice(&(st.scan as f32 / 100.0).to_le_bytes());
+        let panel = st.stats > 0 && side_panel(w, h, st).is_some();
+        b[36..40].copy_from_slice(&(panel as u8 as f32).to_le_bytes());
         self.queue.write_buffer(&self.ubuf, 0, &b);
         if st.filter >= 2 && self.beam.height() != lines(st.filter) { self.beam = texture(&self.device, BEAM_W, lines(st.filter), LINEAR); self.rebind(); }
-        let key = (w, h, st.filter, st.frame);
+        let key = (w, h, st.filter, st.frame, panel);
         if !frame || self.bez_key == key { return; }
         self.bez_key = key;
         self.bez = texture(&self.device, w, h, RGBA);
@@ -409,4 +429,25 @@ fn bind(d: &wgpu::Device, l: &wgpu::BindGroupLayout, u: &wgpu::Buffer, s: &wgpu:
     let mut e = vec![wgpu::BindGroupEntry { binding: 0, resource: u.as_entire_binding() }, wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(s) }];
     e.extend(v.iter().map(|(b, v)| wgpu::BindGroupEntry { binding: *b, resource: wgpu::BindingResource::TextureView(v) }));
     d.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: l, entries: &e })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn side_panel_lies_beside_the_picture() {
+        for frame in 1..CASES.len() as u8 { for (w, h) in [(2940, 1846), (2850, 1782), (1920, 1080)] {
+            let st = Settings { frame, filter: 3, aspect: 0, ..Settings::default() };
+            let (r, _) = layout(w, h, &st); let p = side_panel(w, h, &st).unwrap();
+            assert!(p[0] > 0.0 && p[2] > 0.06 * r[3] && p[0] + p[2] < r[0] && p[1] > 0.0 && p[1] + p[3] < h as f32, "{frame} {w}x{h}: {p:?} {r:?}");
+        } }
+    }
+    #[test]
+    fn no_side_panel_without_housing_or_room() {
+        let st = Settings { frame: 2, filter: 3, aspect: 0, ..Settings::default() };
+        assert_eq!(side_panel(2376, 1654, &st), None);                                    // Seiten zu schmal
+        assert_eq!(side_panel(2940, 1846, &Settings { aspect: 2, ..st.clone() }), None);
+        assert_eq!(side_panel(2940, 1846, &Settings { frame: 0, ..st.clone() }), None);
+        assert_eq!(side_panel(2940, 1846, &Settings { filter: 0, ..st }), None);
+    }
 }

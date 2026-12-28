@@ -27,7 +27,7 @@ Requirements: Xcode command line tools, CMake, Rust, Python 3 (`scripts/dolimg.p
 `dol/main.dol` is only needed for building. The finished app can be placed anywhere, reads the game directly from the ISOs and asks
 for them on first launch. Memory card, settings and log are kept in `~/Library/Application Support/Das dritte Zeitalter/`.
 
-In the game, F1 opens the settings (including a console reset), F2 the performance display, and F3 toggles full screen. Menus and code comments are in German.
+In the game, F1 (Select on a controller) opens the settings (including a console reset), F2 the performance display, and F3 toggles full screen. Menus and code comments are in German.
 
 The reusable parts for other GameCube games are in [gamecube-static-recompile](https://github.com/MorastBlitz/gamecube-static-recompile).
 

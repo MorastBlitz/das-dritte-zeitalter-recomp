@@ -199,9 +199,14 @@ pub extern "C" fn gcs_vblank_count() -> u64 {
     VBLANKS.load(Ordering::Relaxed)
 }
 
+/// Beim Beenden sofort aufhören: exit() würde sonst die C++-Daten (Funktionstabelle, Speicher) freigeben, während der Gast-Thread noch darauf
+/// rechnet, und das Programm stürzte dabei ab. Als zuletzt angemeldete exit-Funktion läuft diese vor allen Destruktoren, auch bei Cmd+Q.
+extern "C" fn stop_now() { unsafe { libc::fflush(std::ptr::null_mut()); libc::_exit(0) } }
+
 /// Führt `f` auf einem Thread mit großem Stack aus und wartet darauf (Gast-Hauptthread).
 #[no_mangle]
 pub extern "C" fn gcs_run_main(f: extern "C" fn()) {
+    unsafe { libc::atexit(stop_now) };
     let h = std::thread::Builder::new()
         .name("guest-main".into())
         .stack_size(256 << 20)
