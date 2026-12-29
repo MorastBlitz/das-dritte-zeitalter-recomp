@@ -65,6 +65,18 @@ Memory card, settings and log are kept in `~/Library/Application Support/Das dri
 | F2 | Performance display |
 | F3 | Full screen |
 
+### Optional: game case and boot animation
+
+The app can show the game case in the F1 menu and play a video before the game, like the console's boot animation. Both are
+copyrighted, so the repository contains neither. Put your own files into the project folder and run `sh scripts/make_app.sh` again:
+
+| File | Effect |
+| --- | --- |
+| `cover/front.png`, `cover/back.png` | Front and back of the game case, with zoom, in the F1 menu |
+| `startup/<any name>.mp4` | Plays before the game; skip it with Enter, Esc or any game button; can be turned off in the F1 menu |
+
+Without these files the game runs just the same.
+
 ## What it adds
 
 - Internal resolution from 1x to 4x (up to 2560×1920)
@@ -72,7 +84,8 @@ Memory card, settings and log are kept in `~/Library/Application Support/Das dri
 - Save anywhere from the F1 menu, outside battles, cutscenes and dialogue
 - Three slots to back up and restore the memory card
 - Free mapping for keyboard and controller, with adjustable sticks
-- Picture filters, among them a CRT tube with three TV cabinets
+- Picture filters, among them a CRT tube
+- Three TV cabinets around the picture, with or without the CRT filter
 - Brightness control and a switch to skip the intro
 
 The menus of the port are in German, like the game itself.
@@ -145,8 +158,7 @@ compiled natively. Everything the console did around that code is rebuilt here:
 | `scripts/` | Building, packaging and tools |
 
 The reusable parts for other GameCube games are in
-[gamecube-static-recompile](https://github.com/MorastBlitz/gamecube-static-recompile). Code comments are in German. If `startup/` holds
-a video (`*.mp4`) when the app is built, it plays as a boot animation before the game; the repository does not include one.
+[gamecube-static-recompile](https://github.com/MorastBlitz/gamecube-static-recompile). Code comments are in German.
 
 ## Credits
 

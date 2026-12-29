@@ -58,7 +58,7 @@ pub struct Settings {
     pub res: u8,      // interne Auflösung, 1..4 mal 640x480
     pub hd: u8,       // HD-Texturen, Index in hd::MODES
     pub scan: u8,     // Stärke der Bildzeilen beim Röhrenfilter in Prozent
-    pub frame: u8,  // Fernsehgehäuse um das Bild, 0 = aus (CASES; nur Röhrenfilter und 4:3)
+    pub frame: u8,  // Fernsehgehäuse um das Bild, 0 = aus (CASES; nur bei 4:3)
     pub full: bool, // Vollbild
     pub sens: [u8; 2], // Empfindlichkeit linker Stick / C-Stick in Prozent
     pub kb: Vec<Key>,
@@ -69,7 +69,7 @@ impl Settings {
     pub fn default() -> Settings {
         use Key::*;
         Settings {
-            aspect: 0, scale: 1, deadzone: 15, skip_intro: false, boot: true, bright: 100, stats: 0, volume: 100, filter: 0, res: 3, hd: 0, scan: 70, frame: 1, full: false, sens: [100; 2],
+            aspect: 0, scale: 1, deadzone: 15, skip_intro: false, boot: true, bright: 100, stats: 0, volume: 100, filter: 0, res: 3, hd: 0, scan: 70, frame: 0, full: false, sens: [100; 2],
             kb: vec![X, Z, S, A, Enter, W, Q, E, I, K, J, L, Up, Down, Left, Right, T, G, F, H],
             pad: vec![Button::South, Button::West, Button::East, Button::North, Button::Start, Button::RightTrigger,
                       Button::LeftTrigger2, Button::RightTrigger2, Button::DPadUp, Button::DPadDown, Button::DPadLeft, Button::DPadRight],
@@ -92,7 +92,7 @@ impl Settings {
                 "res" => s.res = v.parse().unwrap_or(3).clamp(1, 4),
                 "hd" => s.hd = v.parse().unwrap_or(0).min(2),
                 "scan" => s.scan = v.parse().unwrap_or(70).min(100),
-                "frame" => s.frame = v.parse::<u8>().unwrap_or(1).min(CASES.len() as u8 - 1),
+                "frame" => s.frame = v.parse::<u8>().unwrap_or(0).min(CASES.len() as u8 - 1),
                 "sens_stick" => s.sens[0] = v.parse().unwrap_or(100).clamp(50, 200),
                 "sens_cstick" => s.sens[1] = v.parse().unwrap_or(100).clamp(50, 200),
                 "fullscreen" => s.full = v == "1",
@@ -125,17 +125,26 @@ impl Settings {
     }
 }
 
-/// Helligkeit verstellen: schmale Leiste, damit das Bild zu sehen ist
-fn draw_brightness(c: &mut Canvas, f: &mut Fonts, st: &Settings) {
-    let u = unit(c); let (w, h) = (c.w as f32, c.h as f32); let bw = (560.0 * u).min(w - 24.0 * u); let (x, y) = ((w - bw) / 2.0, h - 110.0 * u); let cy = y + 26.0 * u;
-    c.rect(x, y, bw, 72.0 * u, 12.0 * u, 0x10141F, 0.88);
-    c.text(f, x + 22.0 * u, cy, "Helligkeit", 18.0 * u, true, 0xF2D48A);
-    let v = format!("{} %", st.bright); let vw = f.width(&v, 18.0 * u, true); c.text(f, x + bw - 22.0 * u - vw, cy, &v, 18.0 * u, true, 0xFFFFFF);
-    let (tx, tw) = (x + 136.0 * u, bw - 136.0 * u - 92.0 * u); let k = (st.bright as f32 - 50.0) / 150.0;
-    c.rect(tx, cy - 3.0 * u, tw, 6.0 * u, 3.0 * u, 0x3A4258, 1.0); c.rect(tx, cy - 3.0 * u, (tw * k).max(6.0 * u), 6.0 * u, 3.0 * u, 0x5E8FE8, 1.0);
-    c.rect(tx + tw / 3.0 - 1.0 * u, cy - 7.0 * u, 2.0 * u, 14.0 * u, 0.0, 0x8490AE, 1.0);   // 100 %
-    c.rect(tx + tw * k - 8.0 * u, cy - 8.0 * u, 16.0 * u, 16.0 * u, 8.0 * u, 0xFFFFFF, 1.0);
-    c.text(f, x + 22.0 * u, y + 54.0 * u, "Links/rechts: ändern   ·   Esc/B: zurück zum Menü", 14.0 * u, false, 0x8490AE);
+/// Die ersten Einträge von „Bild, Ton und Start“ ändern das Bild. Beim Verstellen schrumpft das Menü zu einer Leiste, damit es zu sehen ist.
+const PICTURE: usize = 8;
+/// Stellung eines Bildeintrags: Stufe und Zahl der Stufen
+fn picture_step(st: &Settings, i: usize) -> (u32, u32) {
+    match i {
+        0 => (st.aspect as u32, 3), 1 => (st.scale as u32 - 1, 2), 2 => (st.res as u32 - 1, 4), 3 => (st.hd as u32, crate::hd::MODES.len() as u32),
+        4 => ((st.bright as u32 - 50) / 10, 16), 5 => (st.filter as u32, FILTERS.len() as u32), 6 => (st.scan as u32 / 10, 11), _ => (st.frame as u32, CASES.len() as u32),
+    }
+}
+fn draw_picture_bar(c: &mut Canvas, f: &mut Fonts, it: &Item, (at, n): (u32, u32)) {
+    let u = unit(c); let (w, h) = (c.w as f32, c.h as f32); let bw = (620.0 * u).min(w - 24.0 * u); let (x, y) = (((w - bw) / 2.0).round(), (h - 108.0 * u).round()); let (pad, cy) = (22.0 * u, y + 24.0 * u);
+    c.rect(x, y, bw, 92.0 * u, 12.0 * u, 0x10141F, 0.88);
+    let v = f.fit(&it.value, 18.0 * u, true, bw * 0.5); let vw = f.width(&v, 18.0 * u, true); let vx = x + bw - pad - 18.0 * u - vw;
+    c.text(f, vx, cy, &v, 18.0 * u, true, 0xFFFFFF);
+    for (t, tx) in [("‹", vx - 16.0 * u), ("›", x + bw - pad - 8.0 * u)] { c.text(f, tx, cy, t, 18.0 * u, true, 0x8490AE); }
+    let l = f.fit(&it.label, 18.0 * u, true, vx - 26.0 * u - x - pad); c.text(f, x + pad, cy, &l, 18.0 * u, true, 0xF2D48A);
+    // Eine Marke je Stufe, bei vielen Stufen liegen sie dicht wie auf einem Regler
+    let (tw, gap) = (bw - 2.0 * pad, (if n > 6 { 2.0 } else { 6.0 }) * u); let sw = (tw - gap * (n - 1) as f32) / n as f32; let many = n > 6;
+    for i in 0..n { let on = if many { i <= at } else { i == at }; c.rect(x + pad + i as f32 * (sw + gap), y + 45.0 * u, sw, 6.0 * u, 2.0 * u, if on { 0x5E8FE8 } else { 0x3A4258 }, 1.0); }
+    let help = f.fit("Links/rechts: ändern   ·   Hoch/runter: nächste Einstellung   ·   Esc/B: Menü", 14.0 * u, false, tw); c.text(f, x + pad, y + 72.0 * u, &help, 14.0 * u, false, 0x8490AE);
 }
 
 /// GameCube-Controller mit der Belegung an jeder Taste, im Rechteck `r`
@@ -227,9 +236,11 @@ impl Menu {
         false
     }
     /// Speicherkartenseite: 0–2 sichern, 3–5 wiederherstellen. Fragt nach, bevor etwas ersetzt wird; `true` = wiederhergestellt, jetzt neu starten.
-    /// Beim Verstellen der Helligkeit steht nur eine Leiste unten im Bild. Jede andere Eingabe bringt das Menü zurück.
-    fn leave_preview(&mut self, nav: &Nav) -> bool {
-        let out = self.preview && matches!(nav, Nav::Up | Nav::Down | Nav::Ok | Nav::Back); if out { self.preview = false; } out
+    /// Leiste statt Menü: hoch/runter wechselt nur zwischen den Bildeinstellungen, Eingabe und Esc bringen das Menü zurück. `true` = Eingabe verbraucht.
+    fn preview_nav(&mut self, nav: &Nav) -> bool {
+        if !self.preview { return false; }
+        match nav { Nav::Up => self.cur = (self.cur + PICTURE - 1) % PICTURE, Nav::Down => self.cur = (self.cur + 1) % PICTURE, Nav::Ok | Nav::Back => self.preview = false, _ => return false }
+        true
     }
     fn card_pressed(&mut self, i: usize, dir: &std::path::Path, card: &std::path::Path) -> bool {
         let n = i % 3 + 1; let slot = dir.join(slot_name(n)); let sure = std::mem::take(&mut self.armed);
@@ -261,7 +272,7 @@ impl Menu {
             Page::Display => ("Bild, Ton und Start".into(), vec![
                 adj("Seitenverhältnis", aspect_name(st.aspect).into()), adj("Fenstergröße", format!("{}x", st.scale)), adj("Auflösung des Spiels", format!("{}x ({} × {})", st.res, 640 * st.res as u32, 480 * st.res as u32)),
                 adj("HD-Texturen", crate::hd::status(st.hd)),
-                adj("Helligkeit", format!("{} %", st.bright)), adj("Bildfilter", FILTERS[st.filter as usize].into()), adj("Bildzeilen (bei Röhre)", format!("{} %", st.scan)), adj("Fernsehgehäuse (bei Röhre und 4:3)", CASES[st.frame as usize].into()),
+                adj("Helligkeit", format!("{} %", st.bright)), adj("Bildfilter", FILTERS[st.filter as usize].into()), adj("Bildzeilen (bei Röhre)", format!("{} %", st.scan)), adj("Fernsehgehäuse (bei 4:3)", CASES[st.frame as usize].into()),
                 adj("Lautstärke", format!("{} %", st.volume)), if boot::file().is_some() { adj("Startanimation", onoff(st.boot)) } else { val("Startanimation", "kein Video vorhanden".into()) }, adj("Intro überspringen", onoff(st.skip_intro)), adj("Leistungsanzeige (F2)", STATS[st.stats as usize].into()), adj("Vollbild (F3)", onoff(st.full)), go("Zurück")]),
             Page::Cover => ("Der Herr der Ringe: Das dritte Zeitalter".into(), vec![go("Zurück")]),
             Page::Keys => {
@@ -284,7 +295,7 @@ impl Menu {
     fn update(&mut self, win: &Window, nav: &Nav, pad_btn: Option<Button>, st: &mut Settings, gp: &Gp) -> bool {
         let n = self.items(st, gp).1.len();
         let mut refit = false;
-        if self.leave_preview(nav) { return false; }
+        if self.preview_nav(nav) { return false; }
         if self.capture {
             if win.is_key_pressed(Key::Escape, KeyRepeat::No) { self.capture = false; return false; }
             match self.page {
@@ -306,6 +317,7 @@ impl Menu {
             Nav::Back => { self.msg.clear(); self.armed = false; if self.page == Page::Main { self.open = false; } else { self.page = Page::Main; self.cur = 0; } }
             Nav::Left | Nav::Right | Nav::Ok => {
                 let dir: i32 = if matches!(nav, Nav::Left) { -1 } else { 1 };
+                if self.page == Page::Display && self.cur < PICTURE { self.preview = true; }
                 match (self.page, self.cur) {
                     (Page::Main, 0) if matches!(nav, Nav::Ok) => { if crate::save::request() { self.open = false; } }
                     (Page::Main, 1) if matches!(nav, Nav::Ok) => { self.page = Page::Display; self.cur = 0; }
@@ -321,8 +333,7 @@ impl Menu {
                     (Page::Display, 1) => { st.scale = if st.scale == 1 { 2 } else { 1 }; st.save(); refit = true; }
                     (Page::Display, 2) => { st.res = (st.res as i32 + dir).clamp(1, 4) as u8; st.save(); crate::RES.store(st.res as u32, Ordering::Relaxed); }
                     (Page::Display, 3) => { st.hd = (st.hd as i32 + dir).rem_euclid(3) as u8; st.save(); crate::hd::MODE.store(st.hd, Ordering::Relaxed); }
-                    (Page::Display, 4) if !matches!(nav, Nav::Ok) => { st.bright = (st.bright as i32 + dir * 10).clamp(50, 200) as u8; st.save(); self.preview = true; }
-                    (Page::Display, 4) => self.preview = true,
+                    (Page::Display, 4) if !matches!(nav, Nav::Ok) => { st.bright = (st.bright as i32 + dir * 10).clamp(50, 200) as u8; st.save(); }
                     (Page::Display, 5) => { st.filter = (st.filter as i32 + dir).rem_euclid(FILTERS.len() as i32) as u8; st.save(); refit = true; }
                     (Page::Display, 6) => { st.scan = (st.scan as i32 + 10 * dir).clamp(0, 100) as u8; st.save(); }
                     (Page::Display, 7) => { st.frame = (st.frame as i32 + dir).rem_euclid(CASES.len() as i32) as u8; st.save(); refit = true; }
@@ -358,9 +369,9 @@ impl Menu {
     }
 
     fn draw(&self, c: &mut Canvas, f: &mut Fonts, st: &Settings, gp: &Gp, covers: &[Image], pad_now: u64) {
-        if self.preview { return draw_brightness(c, f, st); }
         if self.page == Page::Cover { return self.draw_cover(c, f, covers); }
         let (title, items) = self.items(st, gp);
+        if self.preview { return draw_picture_bar(c, f, &items[self.cur], picture_step(st, self.cur)); }
         let u = unit(c); let (w, h) = (c.w as f32, c.h as f32);
         let (row, fs, pad) = (33.0 * u, 18.0 * u, 26.0 * u);
         let (head, foot) = (66.0 * u, 64.0 * u);
@@ -864,10 +875,18 @@ mod tests {
         s.parse("bright=900"); assert_eq!(s.bright, 200); s.parse("bright=1"); assert_eq!(s.bright, 50);
     }
     #[test]
-    fn brightness_preview_ends_before_the_menu_does() {
-        let mut m = menu(); m.page = Page::Display; m.preview = true;
-        assert!(!m.leave_preview(&Nav::Right) && m.preview); assert!(m.leave_preview(&Nav::Back) && !m.preview && m.open && m.page == Page::Display);
-        assert!(!m.leave_preview(&Nav::Back));
+    fn picture_bar_stays_until_confirmed_and_visits_only_picture_settings() {
+        let mut m = menu(); m.page = Page::Display; m.preview = true; m.cur = PICTURE - 1;
+        assert!(!m.preview_nav(&Nav::Right) && m.preview); assert!(m.preview_nav(&Nav::Down) && m.preview && m.cur == 0); assert!(m.preview_nav(&Nav::Up) && m.cur == PICTURE - 1);
+        assert!(m.preview_nav(&Nav::Back) && !m.preview && m.open && m.page == Page::Display); assert!(!m.preview_nav(&Nav::Back));
+    }
+    #[test]
+    fn picture_steps_match_the_menu() {
+        let st = Settings::default(); let (_, v) = Menu { page: Page::Display, ..menu() }.items(&st, &Gp { gilrs: None });
+        assert!(v[PICTURE - 1].label.starts_with("Fernsehgehäuse") && v[PICTURE].label == "Lautstärke");
+        for (lo, hi) in [(Settings { aspect: 0, scale: 1, res: 1, hd: 0, bright: 50, filter: 0, scan: 0, frame: 0, ..st.clone() }, Settings { aspect: 2, scale: 2, res: 4, hd: 2, bright: 200, filter: FILTERS.len() as u8 - 1, scan: 100, frame: CASES.len() as u8 - 1, ..st })] {
+            for i in 0..PICTURE { assert_eq!(picture_step(&lo, i).0, 0, "{i}"); let (a, n) = picture_step(&hi, i); assert_eq!(a + 1, n, "{i}"); }
+        }
     }
     #[test]
     fn pad_picture_shows_what_the_game_receives() {

@@ -67,7 +67,8 @@ fn area(uv: vec2<f32>) -> vec3<f32> {
 fn warp(uv: vec2<f32>) -> vec2<f32> {
     let c = uv * 2.0 - 1.0;
     var k = select(vec2<f32>(0.012, 0.018), vec2<f32>(0.028, 0.040), u.mode == 3u);
-    if (u.frame == 2u) { k = select(vec2<f32>(0.0, 0.005), vec2<f32>(0.002, 0.011), u.mode == 3u); }   // Streifenröhre: senkrecht gerade, fast flach
+    if (u.mode < 2u) { k = vec2<f32>(0.0); }                  // ohne Röhrenfilter: flache Scheibe
+    else if (u.frame == 2u) { k = select(vec2<f32>(0.0, 0.005), vec2<f32>(0.002, 0.011), u.mode == 3u); }   // Streifenröhre: senkrecht gerade, fast flach
     return c * (1.0 + c.yx * c.yx * k);
 }
 // Abstand zum Rand der Röhre in Bildschirmpixeln (innen negativ); mit Gehäuse sind die Ecken rund
@@ -126,6 +127,7 @@ fn crt(uv0: vec2<f32>, px: vec2<f32>, strong: bool) -> vec3<f32> {
     if (u.frame > 0u) {
         let d = tube(pos.xy);
         if (d > -1.0) {
+            if (u.mode < 2u) { c = pow(lin(c) * clamp(-d, 0.0, 1.0), vec3<f32>(1.0 / 2.2)); }   // crt() blendet den Rand selbst aus
             // Gehäuse; die Blende spiegelt das Licht des Bildrands
             var b = lin(textureLoad(bez, vec2<i32>(pos.xy), 0).rgb);
             let t = d / u.rect.w / 0.034;
@@ -168,13 +170,13 @@ fn pixel_size(view: *mut c_void) -> (u32, u32) {
 fn base_size(st: &Settings) -> (f64, f64) {
     // GC_WINSIZE=<B>x<H>: feste Fenstergröße in Punkten (Testhilfe, z. B. für Vollbildformate)
     if let Some(v) = std::env::var("GC_WINSIZE").ok().and_then(|v| { let (a, b) = v.split_once('x')?; Some((a.parse().ok()?, b.parse().ok()?)) }) { return v; }
-    match st.aspect { 1 => (854.0, 480.0), 0 if st.frame > 0 && st.filter >= 2 => (768.0, 480.0), _ => (640.0, 480.0) }
+    match st.aspect { 1 => (854.0, 480.0), 0 if st.frame > 0 => (768.0, 480.0), _ => (640.0, 480.0) }
 }
 
-/// Lage des Spielbilds im Fenster und ob das Fernsehgehäuse gezeichnet wird (nur 4:3, Röhrenfilter und Platz an den Seiten)
+/// Lage des Spielbilds im Fenster und ob das Fernsehgehäuse gezeichnet wird (nur 4:3 und mit Platz an den Seiten)
 fn layout(w: u32, h: u32, st: &Settings) -> ([f32; 4], bool) {
     let (w, h) = (w as f32, h as f32);
-    let frame = st.frame > 0 && st.filter >= 2 && st.aspect == 0 && w / h > 1.42;
+    let frame = st.frame > 0 && st.aspect == 0 && w / h > 1.42;
     let a = match st.aspect { 0 => 4.0 / 3.0, 1 => 16.0 / 9.0, _ => w / h };
     let ah = if frame { h * 0.94 } else { h };
     let (rw, rh) = if w / ah > a { ((ah * a).round(), ah.round()) } else { (w, (w / a).round()) };
@@ -462,6 +464,6 @@ mod tests {
         assert_eq!(side_panel(2376, 1654, &st), None);                                    // Seiten zu schmal
         assert_eq!(side_panel(2940, 1846, &Settings { aspect: 2, ..st.clone() }), None);
         assert_eq!(side_panel(2940, 1846, &Settings { frame: 0, ..st.clone() }), None);
-        assert_eq!(side_panel(2940, 1846, &Settings { filter: 0, ..st }), None);
+        assert!(side_panel(2940, 1846, &Settings { filter: 0, ..st.clone() }).is_some()); assert_eq!(side_panel(2940, 1846, &Settings { aspect: 1, ..st }), None);
     }
 }

@@ -64,7 +64,8 @@ pub extern "C" fn gcau_dma(rate: u32) {
 fn open(rate: u32) {
     static START: std::sync::Once = std::sync::Once::new();
     START.call_once(|| {
-        let quiet = ["GC_HEADLESS", "GC_NOAUDIO", "GC_TURBO"].iter().any(|v| std::env::var(v).is_ok());
+        // Tests lesen den Puffer selbst aus; ein echtes Gerät nähme ihnen Samples weg
+        let quiet = cfg!(test) || ["GC_HEADLESS", "GC_NOAUDIO", "GC_TURBO"].iter().any(|v| std::env::var(v).is_ok());
         if !quiet { match unsafe { ca::start(rate) } { Ok(()) => DEVICE.store(true, Relaxed), Err(e) => eprintln!("[AI] keine Tonausgabe: {e}") } }
         std::thread::Builder::new().name("ai".into()).spawn(ticker).unwrap();
     });

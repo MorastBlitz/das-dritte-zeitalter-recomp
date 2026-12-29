@@ -65,6 +65,18 @@ Speicherkarte, Einstellungen und Protokoll liegen in `~/Library/Application Supp
 | F2 | Leistungsanzeige |
 | F3 | Vollbild |
 
+### Auf Wunsch: Spielhülle und Startanimation
+
+Die App kann im F1-Menü die Spielhülle zeigen und vor dem Spiel ein Video abspielen, etwa die Startanimation der Konsole. Beides
+ist urheberrechtlich geschützt und deshalb nicht im Repository. Eigene Dateien in den Projektordner legen und `sh scripts/make_app.sh` noch einmal ausführen:
+
+| Datei | Wirkung |
+| --- | --- |
+| `cover/front.png`, `cover/back.png` | Vorder- und Rückseite der Spielhülle, mit Zoom, im F1-Menü |
+| `startup/<beliebiger Name>.mp4` | Läuft vor dem Spiel; überspringen mit Enter, Esc oder jeder Spieltaste; abschaltbar im F1-Menü |
+
+Ohne diese Dateien läuft das Spiel genauso.
+
 ## Was dazukommt
 
 - Interne Auflösung von 1x bis 4x (bis 2560 × 1920)
@@ -72,7 +84,8 @@ Speicherkarte, Einstellungen und Protokoll liegen in `~/Library/Application Supp
 - Speichern an jeder Stelle über das F1-Menü, außer in Kämpfen, Zwischensequenzen und Gesprächen
 - Drei Plätze zum Sichern und Wiederherstellen der Speicherkarte
 - Freie Belegung für Tastatur und Controller, einstellbare Sticks
-- Bildfilter, darunter eine Bildröhre mit drei Fernsehgehäusen
+- Bildfilter, darunter eine Bildröhre
+- Drei Fernsehgehäuse um das Bild, mit oder ohne Röhrenfilter
 - Helligkeitsregler und ein Schalter zum Überspringen des Intros
 
 | Einstellungen | Controllerbelegung |
@@ -143,8 +156,7 @@ gebaut werden. Alles, was die Konsole drumherum leistete, ist hier nachgebildet:
 | `scripts/` | Bauen, Verpacken und Werkzeuge |
 
 Die wiederverwendbaren Teile für andere GameCube-Spiele liegen in
-[gamecube-static-recompile](https://github.com/MorastBlitz/gamecube-static-recompile). Liegt beim Bauen der App ein Video in `startup/` (`*.mp4`),
-läuft es als Startanimation vor dem Spiel; das Repository enthält keines.
+[gamecube-static-recompile](https://github.com/MorastBlitz/gamecube-static-recompile).
 
 ## Dank
 
